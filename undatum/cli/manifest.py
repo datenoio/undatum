@@ -13,7 +13,7 @@ from __future__ import annotations
 
 import re
 from collections.abc import Iterator, Mapping, Sequence
-from typing import Any, get_args
+from typing import Any, get_args, get_origin
 
 from ..common.errors import EXIT_CODES, UndatumError
 from .capabilities import CAPABILITIES
@@ -92,6 +92,7 @@ def param_type(param: Any) -> tuple[str, list[str] | None]:
     differ: up to 0.28 a parameter has a Click ``type`` (``name`` is ``str``, ``text``,
     ``int``, ``integer``, ...); typer 0.29 removed it and describes the declared annotation
     in ``type_descriptor`` instead (``name`` is then the annotation's, such as ``str``).
+    The descriptor's own properties change between releases (0.31 dropped ``is_list``).
     Options given choices by :func:`undatum.cli.conventions.apply_conventions` carry them
     in ``_undatum_choices``.
 
@@ -109,7 +110,7 @@ def param_type(param: Any) -> tuple[str, list[str] | None]:
     else:
         descriptor = param.type_descriptor
         annotation = descriptor.annotation
-        if descriptor.is_list and get_args(annotation):
+        if get_origin(annotation) is list and get_args(annotation):
             annotation = get_args(annotation)[0]  # multiple=True: the type of one value
         if descriptor.is_file:
             name = "filename"
