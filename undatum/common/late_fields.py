@@ -402,10 +402,11 @@ def _cast(column: Any, field: Any) -> Any:
     import pyarrow as pa
 
     try:
-        return column.cast(field.type)
-    except pa.ArrowNotImplementedError:
-        # Nested types that older pyarrow versions cannot cast.
-        return pa.array(column.to_pylist(), type=field.type)
+        try:
+            return column.cast(field.type)
+        except (pa.ArrowNotImplementedError, pa.ArrowTypeError):
+            # Older pyarrow versions cannot cast a struct to one with more fields.
+            return pa.array(column.to_pylist(), type=field.type)
     except pa.ArrowInvalid as exc:
         raise ConversionError(
             f"Field '{field.name}' has values that {field.type} cannot hold exactly: {exc}",

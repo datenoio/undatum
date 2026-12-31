@@ -95,6 +95,41 @@ def test_null_columns_and_nested_fields_grow(tmp_path):
     assert rows[-1] == {"n": "text", "s": {"x": None, "y": "z"}}
 
 
+@pytest.mark.parametrize(
+    ("first", "later", "first_read"),
+    [
+        ([{"x": 1}], [{"x": 2, "y": "z"}], [{"x": 1, "y": None}]),
+        ({"d": {"x": 1}}, {"d": {"y": [1]}}, {"d": {"x": 1, "y": None}}),
+        ({"x": 1, "y": 2}, {"y": 0.5, "x": 3}, {"x": 1, "y": 2.0}),
+        ([], [{"x": 1}], []),
+    ],
+    ids=["list", "deep", "order and type", "empty list"],
+)
+@pytest.mark.parametrize("ext", ["parquet", "arrow"])
+def test_nested_values_grow(tmp_path, ext, first, later, first_read):
+    """pyarrow 16 cannot cast these types; the values must not depend on its version."""
+    path = tmp_path / f"o.{ext}"
+    with RecordSink(str(path)) as sink:
+        sink.write_batch([{"n": first}] * 2000)
+        sink.write_batch([{"n": later}] * 2000)
+        sink.write_batch([{"n": first}] * 10)  # an older layout after the schema grew
+    rows = _read(path)
+    assert len(rows) == 4010
+    assert rows[0] == rows[-1] == {"n": first_read}
+    nested = {"x": None, "y": [1]}
+    assert rows[2000] == {"n": {"d": nested} if "d" in later else later}
+
+
+def test_nested_numbers_are_not_rounded(tmp_path):
+    with (
+        pytest.raises(ConversionError, match="cannot hold exactly"),
+        RecordSink(str(tmp_path / "o.parquet")) as sink,
+    ):
+        sink.write_batch([{"n": {"x": 2**53 + 1}}] * 2000)
+        sink.write_batch([{"n": {"x": 0.5, "y": 1}}] * 2000)
+    assert os.listdir(tmp_path) == []
+
+
 def test_one_part_is_written_while_the_schema_holds(tmp_path, monkeypatch):
     def fail(self):
         raise AssertionError("a second part was started")
