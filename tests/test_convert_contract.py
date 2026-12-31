@@ -329,7 +329,7 @@ def test_small_doubles_have_the_python_engines_value(tmp_path, engine):
         ['{"v":[[1],[2]],"s":{"at":"10:30"}}'],
         ['{"v":[[1],[2]],"s":1}', '{"v":[[3]]}'],
     ],
-    ids=["mixed_types", "control_character", "nested_time", "missing_key"],
+    ids=["mixed_types", "control_character", "nested_time", "missing_keys"],
 )
 def test_files_duckdb_leaves_to_python(tmp_path, caplog, lines, output, extra):
     from iterable.helpers import jsonbackend

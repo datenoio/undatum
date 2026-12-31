@@ -730,9 +730,9 @@ class Converter:
         Covers CSV/TSV, JSON, JSON Lines and Parquet in and out (plain, gzip or zstd). The
         records equal the Python engine's: CSV values stay text and empty CSV fields stay
         empty strings, and JSON is read with types that keep every value. Inputs whose values
-        DuckDB would write differently use the Python engine: for JSON and JSON Lines output when
-        a record would have other text (see :func:`json_lines_copy_query`), for other formats with
-        ``--engine auto`` (see :func:`duckdb_copy_keeps_values`).
+        DuckDB would write differently use the Python engine: for JSON and JSON Lines output
+        when a record would have other text (see :func:`json_lines_copy_query`), for other
+        formats with ``--engine auto`` (see :func:`duckdb_copy_keeps_values`).
 
         Returns:
             :class:`CopyResult` when DuckDB wrote ``tofile``, or ``None`` to use the
@@ -776,6 +776,7 @@ class Converter:
         try:
             relation = source.duckdb_relation(conn, shape=output_shape(out_fmt))
             if relation is None:
+                logger.debug("convert: DuckDB cannot keep every value of the input")
                 return None
             select = f"SELECT * FROM {relation}"
             from_json = source.format_id in ("json", "jsonl")

@@ -8,11 +8,13 @@ number, boolean, date and datetime that at least ``MIN_TYPED_SHARE`` of their no
 convert to, in a sample of ``SAMPLE_ROWS`` records. Placeholders such as ``n/a`` count as empty,
 a value with a leading zero (``007``) makes the field a string, and dates are ISO dates or
 day-first dates (``31.12.2020``, ``31/12/2020``, ``31-12-2020``, ``2020/12/31``). Typed inputs
-(JSON, Parquet) keep their own types: a JSON string stays a string.
+(JSON, Parquet) keep their own types: a JSON string stays a string. In formats without a type for
+dates (JSON) a string field is a date when DuckDB's JSON reader takes all its values for dates.
 """
 
 from __future__ import annotations
 
+import datetime
 import decimal
 import os
 import tempfile
@@ -227,8 +229,12 @@ def infer_value_types(
         conn.close()
 
 
+# Values of the BSON and MessagePack readers, by class name: their modules are not imported here.
+_KINDS_BY_NAME = {"Decimal128": "number", "Timestamp": "datetime"}
+
+
 def value_kind(value: Any) -> str:
-    """The normalized type of a Python value as DuckDB types it in JSON (``null`` for ``None``)."""
+    """The normalized type of a Python value of a typed input (``null`` for ``None``)."""
     if value is None:
         return "null"
     if isinstance(value, str):
@@ -241,7 +247,98 @@ def value_kind(value: Any) -> str:
         return "number"
     if isinstance(value, dict):
         return "object"
-    return "array" if isinstance(value, (list, tuple)) else "string"
+    if isinstance(value, (list, tuple)):
+        return "array"
+    if isinstance(value, datetime.datetime):  # a subclass of date
+        return "datetime"
+    if isinstance(value, datetime.date):
+        return "date"
+    if isinstance(value, datetime.time):
+        return "time"
+    if isinstance(value, (bytes, bytearray, memoryview)):
+        return "binary"
+    return _KINDS_BY_NAME.get(type(value).__name__, "string")
+
+
+def merge_kinds(kinds: set[str]) -> str:
+    """The type of a field from the :func:`value_kind` of its values.
+
+    A field of several types is an ``object`` (raw JSON), as in DuckDB.
+    """
+    present = kinds - {"null"}
+    if len(present) <= 1:
+        return next(iter(present), "null")
+    return "number" if present == {"integer", "number"} else "object"
+
+
+def parquet_types(schema: Any) -> dict[str, str]:
+    """Types of the fields of a Parquet file, as DuckDB types them.
+
+    Args:
+        schema: ``pyarrow.Schema`` of the file.
+
+    Returns:
+        Field path -> normalized type in column order; the members of a struct, or of the
+        structs in a list, follow it as dotted paths.
+    """
+    import pyarrow as pa
+
+    types: dict[str, str] = {}
+
+    def add(field: Any, prefix: str) -> None:
+        path = f"{prefix}{field.name}"
+        kind = _stored_type(field.type)
+        types[path] = _arrow_kind(kind)
+        if types[path] == "array":
+            kind = _stored_type(kind.value_type)
+        if pa.types.is_struct(kind):
+            for member in kind:
+                add(member, f"{path}.")
+
+    for field in schema:
+        add(field, "")
+    return types
+
+
+def _stored_type(kind: Any) -> Any:
+    """The Arrow type of the values of a dictionary or extension type."""
+    import pyarrow as pa
+
+    while True:
+        if isinstance(kind, pa.BaseExtensionType):
+            kind = kind.storage_type
+        elif pa.types.is_dictionary(kind):
+            kind = kind.value_type
+        else:
+            return kind
+
+
+def _arrow_kind(kind: Any) -> str:
+    """The normalized type of an Arrow type read from a Parquet file."""
+    from pyarrow import types
+
+    if types.is_null(kind):
+        return "null"
+    # Parquet has no type for durations: they are integers, which only Arrow reads differently
+    if types.is_integer(kind) or types.is_duration(kind):
+        return "integer"
+    if types.is_floating(kind) or types.is_decimal(kind):
+        return "number"
+    if types.is_boolean(kind):
+        return "boolean"
+    if types.is_date(kind):
+        return "date"
+    if types.is_timestamp(kind):
+        return "datetime"
+    if types.is_time(kind):
+        return "time"
+    if types.is_struct(kind) or types.is_map(kind):
+        return "object"
+    if types.is_list(kind) or types.is_large_list(kind) or types.is_fixed_size_list(kind):
+        return "array"
+    if types.is_binary(kind) or types.is_large_binary(kind) or types.is_fixed_size_binary(kind):
+        return "binary"
+    return "string"
 
 
 # Distinct strings of a field that are checked for dates before all of them are.
@@ -253,9 +350,9 @@ def infer_json_types(
 ) -> dict[str, str]:
     """Types of fields of JSON records undatum reads itself, as DuckDB types them.
 
-    A field keeps the type of its values: numbers in strings (``"12"``) stay strings, and a
-    field of several types is an ``object`` (raw JSON). Strings are dates when DuckDB's JSON
-    reader takes all of them for dates.
+    Also for other formats whose values have types, but no type for dates. A field keeps the
+    type of its values (:func:`merge_kinds`): numbers in strings (``"12"``) stay strings.
+    Strings are dates when DuckDB's JSON reader takes all of them for dates.
 
     Args:
         values: Field -> {value: number of records}.
@@ -270,17 +367,13 @@ def infer_json_types(
     with duckdb.connect() as conn, tempfile.TemporaryDirectory(prefix="undatum-") as folder:
         path = os.path.join(folder, "values.jsonl")
         for field, found in kinds.items():
-            present = found - {"null"}
-            if present == {"string"}:
+            kind = merge_kinds(found)
+            if kind == "string":
                 texts = [str(value) for value in values[field] if value is not None]
                 kind = _json_text_type(conn, path, texts[:_DATE_PROBE])
                 if kind != "string" and len(texts) > _DATE_PROBE:
                     kind = _json_text_type(conn, path, texts)
-                types[field] = kind
-            elif len(present) <= 1:
-                types[field] = next(iter(present), "null")
-            else:
-                types[field] = "number" if present == {"integer", "number"} else "object"
+            types[field] = kind
     return types
 
 
