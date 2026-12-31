@@ -44,9 +44,13 @@ BLOCK = 1 << 20
         ('{\n "a": 1\n}\n{\n "a": 2\n}', "other"),
         ('{"a": 1}{"a": 2}', "other"),
         ("", "other"),
-        # The line break between two records at the end of the block that is read first
-        *(('{"a": "' + "x" * (BLOCK - n) + '"}\n{"a": 2}', "lines") for n in (8, 9, 10, 11)),
-        ('{\n"a": "' + "x" * (BLOCK - 10) + '"}\n{"a": 2}', "other"),
+        # The line break between two records at the end of the block that is read first. The ids
+        # keep texts of 1 MB out of the test names: GitHub needs 20 minutes for such a log line.
+        *(
+            pytest.param('{"a": "' + "x" * (BLOCK - n) + '"}\n{"a": 2}', "lines", id=f"block-{n}")
+            for n in (8, 9, 10, 11)
+        ),
+        pytest.param('{\n"a": "' + "x" * (BLOCK - 10) + '"}\n{"a": 2}', "other", id="block-other"),
     ],
 )
 def test_layout(tmp_path, text, expected):
