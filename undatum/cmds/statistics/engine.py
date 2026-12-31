@@ -12,15 +12,6 @@ STATS_TYPE_NAMES = {
     "datetime": "datetime",
 }
 
-# Formats whose values have JSON types, which the engines report instead of guessing from text.
-JSON_FORMATS = ("json", "jsonl", "ndjson")
-# Other formats whose values have types but no type for dates, which are strings in them: the
-# Python engine types them as JSON. SQLite stores dates as ISO text, and MessagePack is mostly
-# JSON data in another encoding (its extension type for timestamps is rarely written).
-JSON_LIKE_FORMATS = (*JSON_FORMATS, "msgpack", "sqlite")
-# Formats with a type for dates as well: a string is a string there, whatever its text.
-TYPED_FORMATS = ("parquet", "orc", "arrow", "avro", "bson")
-
 
 def stats_type_names(types, codes=()):
     """Stats type names for normalized ``types``; ``codes`` (digits with leading zeros) are numstr."""

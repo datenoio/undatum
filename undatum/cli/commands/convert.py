@@ -75,11 +75,18 @@ def convert(
         int, typer.Option(help="Number of records per conversion batch.")
     ] = 50000,
     scan_limit: Annotated[
-        int, typer.Option(help="Records to sample for output schema detection.")
+        int,
+        typer.Option(
+            help="Records to sample for output schema detection (CSV and TSV need no sample: "
+            "they get every field)."
+        ),
     ] = 1000,
     atomic: Annotated[
         bool,
-        typer.Option(help="Write to a temp file and rename on success (local output only)."),
+        typer.Option(
+            help="Also write database and directory outputs (SQLite, DuckDB, Delta, ...) to a temp "
+            "path and rename on success, replacing what is there. Other local files always are."
+        ),
     ] = False,
     threads: Annotated[
         int,
