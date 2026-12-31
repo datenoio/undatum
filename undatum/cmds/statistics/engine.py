@@ -12,6 +12,9 @@ STATS_TYPE_NAMES = {
     "datetime": "datetime",
 }
 
+# Formats whose values have JSON types, which the engines report instead of guessing from text.
+JSON_FORMATS = ("json", "jsonl", "ndjson")
+
 
 def stats_type_names(types, codes=()):
     """Stats type names for normalized ``types``; ``codes`` (digits with leading zeros) are numstr."""
