@@ -8,7 +8,6 @@ from ..common.command_utils import (
     force_iterable_if_table,
     get_side_iterable_options,
     iter_command_rows,
-    quote_sql_identifier,
 )
 from ..common.duckdb_config import create_duckdb_connection, get_duckdb_config_from_options
 from ..common.engine_selector import detect_engine
@@ -18,6 +17,7 @@ from ..common.errors import (
     ValidationError,
     find_similar_files,
 )
+from ..common.field_types import quote
 from ..common.path_utils import validate_file_path
 from ..common.progress import wrap_iterable
 from ..common.s3_iterable import open_path as open_iterable
@@ -45,21 +45,117 @@ def _get_key_value(item, key_fields):
     return None
 
 
+def _join_fields(left, right, key_fields):
+    """Fields of a join: left fields, new right fields, ``<field>_2`` for overlaps."""
+    keys = set(key_fields or [])
+    return (
+        list(left)
+        + [f for f in right if f not in left]
+        + [f"{f}_2" for f in right if f in left and f not in keys]
+    )
+
+
 def _join_fieldnames(file1, file2, key_fields, options):
-    """CSV header of a join: left fields, new right fields, ``<field>_2`` for overlaps."""
+    """CSV header of a join (see :func:`_join_fields`), from the first record of each file."""
     from ..io import open_source, side_options
 
     def first_fields(path, side):
         row = next(iter(open_source(path, side_options(options, side))), None)
         return list(row) if isinstance(row, dict) else []
 
-    left, right = first_fields(file1, 1), first_fields(file2, 2)
-    keys = set(key_fields or [])
-    return (
-        left
-        + [f for f in right if f not in left]
-        + [f"{f}_2" for f in right if f in left and f not in keys]
+    return _join_fields(first_fields(file1, 1), first_fields(file2, 2), key_fields)
+
+
+def _join_query(conn, left_expr, right_expr, join_type, key_fields):
+    """SQL for a join that returns the fields and values of the Python engine.
+
+    Key fields appear once, with the right value when the left file has no match. A field of
+    both files keeps the left value; a right value that differs goes to ``<field>_2``.
+
+    Args:
+        conn: DuckDB connection.
+        left_expr: Table function that reads the left file.
+        right_expr: Table function that reads the right file.
+        join_type: ``INNER``, ``LEFT``, ``RIGHT`` or ``FULL OUTER``.
+        key_fields: Names of the key fields.
+
+    Raises:
+        ValueError: When a file has no such key field, or when field names of the result
+            differ only by case, which DuckDB does not keep apart. The Python engine does.
+    """
+
+    def schema(expr):
+        described = conn.execute(f"DESCRIBE SELECT * FROM {expr}").fetchall()
+        return {str(row[0]): str(row[1]).upper() for row in described}
+
+    left, right = schema(left_expr), schema(right_expr)
+    missing = [key for key in key_fields if key not in left or key not in right]
+    if missing:
+        raise ValueError(f"key fields are not columns of both files: {', '.join(missing)}")
+    fields = _join_fields(left, right, key_fields)
+    if len({field.lower() for field in fields}) < len(fields):
+        raise ValueError(f"field names are not unique in DuckDB: {', '.join(fields)}")
+
+    matched = " AND ".join(f"t1.{quote(key)} = t2.{quote(key)}" for key in key_fields)
+    right_rows = join_type in ("RIGHT", "FULL OUTER")
+    columns = {field: f"t2.{quote(field)}" for field in right}
+    for field, left_type in left.items():
+        value, other = f"t1.{quote(field)}", f"t2.{quote(field)}"
+        columns[field] = value
+        if field not in right:
+            continue
+        # Text on one side only: DuckDB would cast the text, or fail on text that is no number.
+        mixed = (left_type == "VARCHAR") != (right[field] == "VARCHAR")
+        left_text, right_text = (f"CAST({side} AS VARCHAR)" for side in (value, other))
+        if field not in key_fields:
+            differs = f"{value} IS DISTINCT FROM {other}"
+            if mixed and (left_type + right[field]).replace("VARCHAR", "").startswith(
+                ("DATE", "TIME", "UUID")
+            ):
+                # DuckDB reads such JSON strings as dates; they are text in the Python engine.
+                differs = f"{left_text} IS DISTINCT FROM {right_text}"
+            elif mixed:
+                differs = f"({value} IS NOT NULL OR {other} IS NOT NULL)"
+            columns[f"{field}_2"] = f"CASE WHEN {matched} AND {differs} THEN {other} END"
+        if right_rows:
+            if mixed:
+                value, other = left_text, right_text
+            either = f"COALESCE({value}, {other})"
+            if field not in key_fields:
+                # Without a match the other side is NULL; with one, a NULL on the left stays.
+                either = f"CASE WHEN {matched} THEN {value} ELSE {either} END"
+            columns[field] = either
+    selected = ", ".join(f"{columns[field]} AS {quote(field)}" for field in fields)
+    # Table functions stay without parentheses: DuckDB 2.0.1 rejects "FROM (read_csv(...)) t1".
+    return f"SELECT {selected} FROM {left_expr} t1 {join_type} JOIN {right_expr} t2 ON {matched}"
+
+
+def _with_all_fields(rows, fieldnames):
+    """Records with every field of the join; None where a record has no value."""
+    empty = dict.fromkeys(fieldnames)
+    for row in rows:
+        yield {**empty, **row}
+
+
+def _write_joined(rows, output, fieldnames):
+    """Write joined records; formats with fixed columns get every field of the join.
+
+    A joined record has only the fields of its files. Columns taken from the records would be
+    in another order than the DuckDB engine writes, without a ``<field>_2`` that no record has,
+    and SQLite or ORC output would stop at a field that first appears after the first batch.
+    JSON Lines and other record formats leave out the fields a record does not have.
+    """
+    from ..common.stdio import format_out_override
+    from ..common.writer import _is_flat_only, resolve_output_format
+    from ..io.sink import stdout_format
+
+    fixed_columns = ("parquet", "orc", "arrow")
+    format_id = (
+        resolve_output_format(output, format_out_override.get()) if output else stdout_format()
     )
+    if format_id in fixed_columns or _is_flat_only(format_id):
+        rows = _with_all_fields(rows, fieldnames)
+    return write_rows(rows, output, fieldnames=fieldnames)
 
 
 class Joiner:
@@ -125,12 +221,6 @@ class Joiner:
                 duckdb_config = get_duckdb_config_from_options(options)
                 conn = create_duckdb_connection(**duckdb_config)
 
-                # Build ON clause for multiple keys
-                on_clause = " AND ".join(
-                    f"t1.{quote_sql_identifier(key)} = t2.{quote_sql_identifier(key)}"
-                    for key in key_field_list
-                )
-
                 # Map join type
                 join_type_sql = {
                     "inner": "INNER",
@@ -140,15 +230,9 @@ class Joiner:
                     "outer": "FULL OUTER",
                 }.get(join_type.lower(), "INNER")
 
-                query = f"""
-                    SELECT *
-                    FROM {read_expr1} t1
-                    {join_type_sql} JOIN {read_expr2} t2
-                    ON {on_clause}
-                """
-
                 to_file = get_option(options, "output")
                 try:
+                    query = _join_query(conn, read_expr1, read_expr2, join_type_sql, key_field_list)
                     write_query(conn, query, to_file)
                 finally:
                     conn.close()
@@ -227,10 +311,10 @@ class Joiner:
                         yield from items2
 
         to_file = get_option(options, "output")
-        count = write_rows(
+        count = _write_joined(
             joined(),
             to_file,
-            fieldnames=_join_fieldnames(file1, file2, key_field_list, options),
+            _join_fieldnames(file1, file2, key_field_list, options),
         )
         logger.debug(
             "join: %s join completed, %d rows from file1, %d indexed from file2, %d joined rows",
