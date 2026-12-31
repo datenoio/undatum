@@ -110,6 +110,10 @@ def _output(directory, monkeypatch, text, args):
     assert result.exit_code == 0, result.output
     if args[0] == "analyze":
         return {**json.loads(result.stdout), "file_size": None}
+    if args[0] == "join":  # DuckDB writes null for a field a record does not have
+        text = result.stdout
+        rows = json.loads(text) if text[0] == "[" else [*map(json.loads, text.splitlines())]
+        return [{key: value for key, value in row.items() if value is not None} for row in rows]
     if args[0] == "stats":  # the rest of the report depends on the engine
         report = json.loads(result.stdout)
         return {key: report[key] for key in ("count", "num_fields", "fieldtypes", "fields")}
