@@ -672,7 +672,7 @@ class TestDefaultEngine:
         document = json.loads((target / "data.jsonl.json").read_text(encoding="utf8"))
         assert document["num_records"] == len(RECORDS)
 
-    @pytest.mark.parametrize("codec", [None, "gz", "bz2"])
+    @pytest.mark.parametrize("codec", [None, "gz", "bz2", "xz", "zip"])
     def test_windows_1251_csv(self, tmp_path, codec):
         data = _content("csv", "cp1251")
         path = tmp_path / ("data.csv" + (f".{codec}" if codec else ""))

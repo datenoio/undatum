@@ -20,6 +20,7 @@ from ..common.command_utils import (
     duckdb_read_expr,
     get_iterable_options,
     nested_keep_parents,
+    python_reader_encoding,
     resolve_csv_delimiter,
 )
 from ..common.duckdb_config import duckdb_connection, one_thread
@@ -136,7 +137,7 @@ def _columns_of_records(
 
 
 def _schema_with_python(
-    conn: Any, filename: str, filetype: str, objects_limit: int, options: dict
+    conn: Any, filename: str, filetype: str, compression: str, objects_limit: int, options: dict
 ) -> tuple[list[list], int]:
     """Fields and record count of a file read by the Python engine.
 
@@ -147,6 +148,9 @@ def _schema_with_python(
         UndatumError: The file cannot be read.
         ImportError: The file's codec needs a package that is not installed.
     """
+    if filetype in DELIMITED_FILES and compression != "raw" and not options.get("encoding"):
+        # iterabledata before 1.2 takes compressed CSV for UTF-8
+        options = {**options, "encoding": python_reader_encoding(filename, compression)}
     source = RowSource(
         filename, {**options, "keep_nested_parents": nested_keep_parents(options, False)}
     )
@@ -320,7 +324,7 @@ def build_schema(
             if engine == "python":
                 logger.debug("schema: reading %s with iterabledata", filename)
                 columns_raw, table.num_records = _schema_with_python(
-                    conn, filename, filetype, objects_limit, options
+                    conn, filename, filetype, compression, objects_limit, options
                 )
         finally:
             conn.close()
