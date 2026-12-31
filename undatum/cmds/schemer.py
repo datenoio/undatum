@@ -296,7 +296,7 @@ def build_schema(
                     if filetype in ("csv", "tsv"):
                         read_expr = RowSource(filename, options).duckdb_from()
                     read_expr = read_expr or duckdb_read_expr(
-                        filename, filetype, get_iterable_options(options)
+                        filename, filetype, get_iterable_options(options), rows=0
                     )
                     num_records = conn.execute(f"select count(*) from {read_expr}").fetchall()[0][0]
                     table.num_records = num_records

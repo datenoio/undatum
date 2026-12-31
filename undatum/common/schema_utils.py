@@ -11,6 +11,7 @@ from typing import Any
 import duckdb
 
 from .command_utils import duckdb_csv_text_expr, duckdb_read_csv_expr
+from .json_columns import json_typed_expr
 
 # DuckDB type → Frictionless Table Schema type (shared by packager and schemer).
 DUCKDB_FRICTIONLESS_TYPE_MAP = {
@@ -137,10 +138,12 @@ def duckdb_decompose(
     schema information from nested data structures. It handles up to 4 levels
     of nesting by constructing recursive SQL queries.
 
+    The types of JSON files hold every value of the file, also past ``limit``.
+
     Args:
         filename: Path to input file. If None, frame must be provided.
-        frame: Records DuckDB scans (a ``pyarrow.Table`` from ``undatum.io.arrow.records_table``
-            or a pandas DataFrame). Used when filename is None.
+        frame: Records DuckDB scans (a ``pyarrow.Table`` from ``undatum.io.arrow.records_table``,
+            a pandas DataFrame or a relation of ``conn``). Used when filename is None.
         filetype: File type ('csv', 'tsv', 'json', 'jsonl'). Determines read function.
         path: Path expression for nested fields (default: '*' for all fields).
         limit: Maximum records to process (default: 10000000).
@@ -153,7 +156,8 @@ def duckdb_decompose(
             when omitted).
         text_types: Type the columns of CSV files, which are read as text with the header the
             Python reader takes, by the shared rules (``field_types``); ``False`` leaves them
-            ``VARCHAR``.
+            ``VARCHAR``. In JSON files, check that date, time and UUID columns hold nothing
+            else; ``False`` is for callers that read every value themselves.
 
     Returns:
         List of lists containing field information:
@@ -189,7 +193,6 @@ def duckdb_decompose(
         finally:
             own.close()
 
-    json_ignore = ", ignore_errors=true" if ignore_errors else ""
     data: list = []
     text_read = None
     if filetype in ["csv", "tsv"] and filename is not None:
@@ -215,7 +218,33 @@ def duckdb_decompose(
             read_func = "frame"
     elif filetype in ["json", "jsonl"]:
         if filename is not None:
-            read_func = f"read_json('{filename}'{json_ignore})"
+            read_func = json_typed_expr(
+                filename, ignore_errors=ignore_errors, check_text=text_types
+            )
+            if ", sample_size=-1" in read_func:
+                # DuckDB looks for these types in the whole file, again in every query: load the
+                # records once, or none where only the types are needed
+                rows = limit if use_summarize else 0
+                rows_clause = "" if rows is None else f" limit {rows}"
+                try:
+                    conn.execute(
+                        "create or replace temp table undatum_json_records as "
+                        f"select * from {read_func}{rows_clause}"
+                    )
+                except duckdb.Error:
+                    if not ignore_errors:
+                        raise
+                    return []
+                return duckdb_decompose(
+                    frame=conn.table("undatum_json_records"),
+                    path=path,
+                    limit=limit,
+                    recursive=recursive,
+                    root=root,
+                    ignore_errors=ignore_errors,
+                    use_summarize=use_summarize,
+                    conn=conn,
+                )
         else:
             read_func = "frame"
     elif filename is not None:
@@ -486,6 +515,7 @@ def duckdb_decompose(
                         use_summarize=use_summarize,
                         delimiter=delimiter,
                         conn=conn,
+                        text_types=text_types,
                     )
                     for subitem in subtable:
                         table.append(subitem)

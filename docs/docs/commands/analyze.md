@@ -43,7 +43,7 @@ undatum analyze nested.jsonl --flatten-nested
 - `--encoding` — file encoding
 - `--engine` — `auto` (default), `duckdb`, or `python`
 - `--table` / `--sheet` — named Excel sheet or multi-table source
-- `--limit` — max records to scan (default 10000)
+- `--limit` — max records to scan (default 10000). In JSON and JSON Lines files DuckDB reads, the limit applies to the uniqueness statistics; field names and types hold the whole file
 - `--no-scan` / `--no-stats` — skip structure scan or uniqueness stats
 - `--use-pandas` — describe the records through a pandas DataFrame (needs `pip install "undatum[pandas]"`); by default records undatum reads itself (XML, JSON) are described through Arrow
 - `--format-out` / `-O` — `text`, `json`, `yaml`, or `markdown` (also inferred from `--output`); `--json` is short for `-O json`

@@ -52,6 +52,10 @@ undatum schema diff data.csv data.jsonl
 undatum schema drift data.csv data.jsonl --fail-on removed,type
 ```
 
+Types of JSON and JSON Lines files hold every value of the file: a field that is null at first and
+has whole numbers later is `BIGINT`, whole numbers followed by `2.5` are `DOUBLE`, and dates followed
+by other text are `VARCHAR`.
+
 `undatum schema diff OLD NEW` and `undatum schema drift FILES...` are spellings of
 [`diff --schema`](/commands/diff#schema-changes) and [`schema-drift`](/commands/schema-drift);
 they take those commands' options.
