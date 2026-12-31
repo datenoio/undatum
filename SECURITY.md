@@ -42,39 +42,29 @@ use of it makes the impact worse.
 
 Advisories that a version update alone does not resolve, reviewed on 2026-12-31.
 
-### orjson: no fixed release
+### orjson in undatum 2.0.1 and older
 
-Every orjson release undatum accepts is affected and 3.13.0 is the newest one. Upstream has
-not announced a fix ([Trail of Bits write-up](https://blog.trailofbits.com/2026/12/10/unpatched-critical-vulnerabilities-in-orjson)).
+undatum 2.0.1 and older install orjson and pass it records from input files. No orjson release
+fixes its advisories ([Trail of Bits write-up](https://blog.trailofbits.com/2026/12/10/unpatched-critical-vulnerabilities-in-orjson)),
+so undatum now uses Python's `json` module instead. Upgrade when the release after 2.0.1 is out.
 
-| Advisory | Problem | undatum |
+| Advisory | Problem | undatum 2.0.1 and older |
 |----------|---------|---------|
 | [GHSA-x24x-6cph-g679](https://github.com/advisories/GHSA-x24x-6cph-g679) (critical) | `dumps()` writes past its buffer when it closes nested arrays | **Exposed**: records with nested arrays reach it |
 | [GHSA-gxwc-9pfr-x84p](https://github.com/advisories/GHSA-gxwc-9pfr-x84p) (high) | `dumps()` writes past its buffer for a list of strings followed by numbers | **Exposed**: records with such lists reach it |
-| [GHSA-8w9h-qcf8-jg86](https://github.com/advisories/GHSA-8w9h-qcf8-jg86) (high) | `loads()` can return the wrong object key after a hash collision | Exposed: a crafted file can put values under the wrong field; undatum makes no access decisions from field names |
+| [GHSA-8w9h-qcf8-jg86](https://github.com/advisories/GHSA-8w9h-qcf8-jg86) (high) | `loads()` can return the wrong object key after a hash collision | Exposed: a crafted file can put values under the wrong field |
 | [GHSA-xx49-6mph-j9xm](https://github.com/advisories/GHSA-xx49-6mph-j9xm) (medium) | `loads()` reads a released `memoryview` | Not affected: undatum passes only `bytes` and `str` |
 
-`dumps()` receives records read from input files or databases in:
+With these versions a crafted JSON, Parquet or other nested input could crash undatum, put data
+from its memory into the output or, at worst, run code. Process such files from sources you do
+not trust in a container or another sandbox; flat records (CSV) do not reach the two `dumps()`
+problems.
 
-- JSON and JSON Lines files written by the Python engine: iterabledata encodes with orjson
-  when it is installed, and undatum installs it. DuckDB writes the file itself when it runs
-  the command (`undatum convert data.csv out.jsonl`), without orjson;
-- JSON Lines output of `sql`, `db query` and `apply`;
-- keys and records that `dedup`, `sort`, `reverse` and `fill --strategy backward` hold or
-  write to temporary files.
-
-A crafted input file could therefore crash undatum, put data from its memory into the output
-or, at worst, run code. Until orjson is fixed or replaced:
-
-- process JSON, Parquet and other nested data from sources you do not trust in a container or
-  another sandbox. Flat records (CSV) have no arrays and do not reach the two `dumps()` problems;
-- `ITERABLEDATA_JSON_BACKEND=stdlib` makes iterabledata write JSON with Python's `json` module.
-  It covers the first item of the list above, not the other two.
-
-Downgrading is not a fix: releases before 3.10.6 lack the two `dumps()` problems, but they
-have the `loads()` ones and
-[GHSA-hx9q-6w63-j58v](https://github.com/advisories/GHSA-hx9q-6w63-j58v) (high, unlimited
-recursion on nested documents).
+`pip install -U undatum` leaves an installed orjson in place. undatum does not use it: it sets
+`ITERABLEDATA_JSON_BACKEND=stdlib`, unless you set that variable yourself, so that iterabledata
+does not either. `pip uninstall orjson` removes it if no other package needs it. With the
+`langchain` extra, langsmith older than 0.16.11 still requires it: run
+`pip install -U langsmith` first.
 
 ### pyarrow with the lakehouse extra
 

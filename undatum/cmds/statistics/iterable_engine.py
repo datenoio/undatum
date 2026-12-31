@@ -2,6 +2,7 @@
 
 import logging
 import time
+from typing import Any
 
 from ...common.chunked_io import chunked_reader
 from ...common.command_utils import (
@@ -10,13 +11,25 @@ from ...common.command_utils import (
     nested_keep_parents,
     nested_max_depth,
 )
-from ...common.field_types import infer_value_types
+from ...common.field_types import (
+    infer_json_types,
+    infer_value_types,
+    merge_kinds,
+    parquet_types,
+    value_rules,
+)
 from ...common.parallel import parallel_process_chunks
-from ...common.parallel_workers import merge_stats_partials, stats_accumulate_chunk
+from ...common.parallel_workers import (
+    accumulate_stats,
+    merge_stats_partials,
+    new_field_stats,
+    stats_accumulate_chunk,
+)
 from ...common.progress import progress
 from ...common.s3_iterable import open_iterable_with_s3
 from ...constants import DEFAULT_DICT_SHARE
-from ...utils import dict_generator, get_option
+from ...io import RowSource
+from ...utils import get_option
 from .engine import stats_type_names
 
 logger = logging.getLogger(__name__)
@@ -33,13 +46,23 @@ class IterableStatsMixin:
         iterableargs = get_iterable_options(options)
         iterable_context = open_iterable_with_s3(fromfile, mode="r", iterableargs=iterableargs)
         iterable = iterable_context.__enter__()
-        flatten_nested = bool(get_option(options, "flatten_nested"))
+        # The members of nested objects are listed after their parents in any case, so records
+        # are only unfolded to leave the parents out.
+        keep_parents = nested_keep_parents(options, True)
+        flatten_nested = bool(get_option(options, "flatten_nested")) and not keep_parents
         records = iter_projected_rows(
             iterable,
             flatten_nested,
-            keep_parents=nested_keep_parents(options, True),
+            keep_parents=keep_parents,
             max_depth=nested_max_depth(options),
         )
+        format_id = RowSource(fromfile, options).format_id
+        rules = value_rules(format_id, getattr(iterable, "typed_values", False))
+        # The schema of a Parquet file also has the fields and types no value shows
+        schema_types: dict[str, str] = {}
+        schema = getattr(getattr(iterable, "reader", None), "schema_arrow", None)
+        if format_id == "parquet" and schema is not None and not flatten_nested:
+            schema_types = parquet_types(schema)
         dictshare = get_option(options, "dictshare")
 
         if dictshare and dictshare.isdigit():
@@ -48,8 +71,8 @@ class IterableStatsMixin:
             dictshare = DEFAULT_DICT_SHARE
 
         profile = {"version": 1.0}
-        fielddata = {}
-        fieldtypes = {}
+        fielddata: dict[str, Any] = {}
+        fieldtypes: dict[str, Any] = {}
 
         #    data = json.load(open(profile['filename']))
         count = 0
@@ -99,20 +122,25 @@ class IterableStatsMixin:
                             elapsed = time.time() - start_time
                             if elapsed > 0:
                                 pbar.set_postfix({"throughput": f"{count / elapsed:.0f} rows/s"})
-                        self._accumulate_stats_item(item, fielddata, fieldtypes)
+                        accumulate_stats(item, fielddata, fieldtypes, self.types)
             else:
                 for item in records:
                     count += 1
                     if count % 1000 == 0:
                         logger.debug(f"Processing {count} records of {fromfile}")
-                    self._accumulate_stats_item(item, fielddata, fieldtypes)
+                    accumulate_stats(item, fielddata, fieldtypes, self.types)
         finally:
             iterable.close()
             iterable_context.__exit__(None, None, None)
         #        print count
-        for k, v in fielddata.items():  # Use dict.items() directly, no list() conversion
-            fielddata[k]["share_uniq"] = (v["n_uniq"] * 100.0) / v["total"]
-            fielddata[k]["avglen"] = v["totallen"] / v["total"]
+        if schema_types:  # all fields in the order of the schema, as DuckDB lists them
+            paths = list(dict.fromkeys([*schema_types, *fielddata]))
+            fielddata = {k: fielddata.get(k) or new_field_stats(k) for k in paths}
+            fieldtypes = {k: fieldtypes.get(k) or {"key": k, "types": {}} for k in paths}
+        for v in fielddata.values():
+            if v["total"]:
+                v["share_uniq"] = (v["n_uniq"] * 100.0) / v["total"]
+                v["avglen"] = v["totallen"] / v["total"]
         profile["count"] = count
         profile["num_fields"] = len(fielddata)
 
@@ -130,9 +158,17 @@ class IterableStatsMixin:
             else:
                 ftype = types_keys[0]
             finfields[fd["key"]] = ftype
-        # Final types by the shared rules, from each field's values and counts
+        # Final types by the shared rules: typed inputs keep the types of their values, others
+        # get them from each field's values and counts
         codes: set[str] = set()
-        types = infer_value_types({k: v["uniq"] for k, v in fielddata.items()}, codes=codes)
+        values = {k: v["uniq"] for k, v in fielddata.items()}
+        kinds = {k: v["kinds"] for k, v in fielddata.items()}
+        if rules == "typed":
+            types = {k: schema_types.get(k) or merge_kinds(found) for k, found in kinds.items()}
+        elif rules == "json":
+            types = infer_json_types(values, kinds)
+        else:
+            types = infer_value_types(values, codes=codes)
         finfields.update(stats_type_names(types, codes))
 
         profile["fieldtypes"] = finfields
@@ -155,7 +191,7 @@ class IterableStatsMixin:
         profile["dictkeys"] = dictkeys
 
         for k, v in fielddata.items():  # Use dict.items() directly, no list() conversion
-            del v["uniq"]
+            del v["uniq"], v["kinds"]
             fielddata[k] = v
         profile["debug"] = {"fieldtypes": fieldtypes.copy(), "fielddata": fielddata}
 
@@ -163,52 +199,6 @@ class IterableStatsMixin:
         if not get_option(options, "quiet"):
             self._display_enhanced_statistics_table(fielddata, finfields, dictkeys)
         return profile
-
-    def _accumulate_stats_item(self, item, fielddata, fieldtypes):
-        """Update fielddata/fieldtypes for a single record (sequential path)."""
-        for i in dict_generator(item):
-            if len(i) == 0:
-                continue
-            if i[0].isdigit():
-                continue
-            if len(i[0]) == 1:
-                continue
-            k = ".".join(i[:-1])
-            v = i[-1]
-            if k not in fielddata:
-                fielddata[k] = {
-                    "key": k,
-                    "uniq": {},
-                    "n_uniq": 0,
-                    "total": 0,
-                    "share_uniq": 0.0,
-                    "minlen": None,
-                    "maxlen": 0,
-                    "avglen": 0,
-                    "totallen": 0,
-                }
-            fd = fielddata[k]
-            uniqval = fd["uniq"].get(v, 0)
-            fd["uniq"][v] = uniqval + 1
-            fd["total"] += 1
-            if uniqval == 0:
-                fd["n_uniq"] += 1
-                fd["share_uniq"] = (fd["n_uniq"] * 100.0) / fd["total"]
-            fl = len(str(v))
-            if fd["minlen"] is None:
-                fd["minlen"] = fl
-            else:
-                fd["minlen"] = fl if fl < fd["minlen"] else fd["minlen"]
-            fd["maxlen"] = fl if fl > fd["maxlen"] else fd["maxlen"]
-            fd["totallen"] += fl
-            fielddata[k] = fd
-            if k not in fieldtypes:
-                fieldtypes[k] = {"key": k, "types": {}}
-            fd = fieldtypes[k]
-            thetype = self.types.base(k, v)
-            uniqval = fd["types"].get(thetype, 0)
-            fd["types"][thetype] = uniqval + 1
-            fieldtypes[k] = fd
 
     def _display_statistics_table(self, fielddata, finfields, dictkeys):
         """Display statistics table using Rich library.

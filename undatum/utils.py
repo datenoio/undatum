@@ -9,6 +9,7 @@ import decimal
 import re
 import uuid
 from collections import OrderedDict
+from collections.abc import Iterator
 from typing import Any
 
 from . import constants
@@ -32,8 +33,8 @@ def detect_encoding(filename: str, limit: int = 1000000) -> dict[str, Any]:
 
 
 def open_text_sample(filename: str, encoding: str = "utf8") -> Any:
-    """Open a text file for reading, decompressing ``.gz``, ``.bz2``, ``.xz``, ``.zst``
-    and ``.zip`` (first member) on the fly.
+    """Open a text file for reading, decompressing ``.gz``, ``.bz2``, ``.xz``, ``.zst``,
+    ``.lz4`` and ``.zip`` (first member) on the fly.
 
     Args:
         filename: Path to the file.
@@ -62,6 +63,10 @@ def open_text_sample(filename: str, encoding: str = "utf8") -> Any:
 
         raw = zstandard.ZstdDecompressor().stream_reader(open(filename, "rb"), closefd=True)
         return io.TextIOWrapper(raw, encoding=encoding, errors="replace")
+    if lower.endswith(".lz4"):
+        import lz4.frame
+
+        return lz4.frame.open(filename, "rt", encoding=encoding, errors="replace")
     if lower.endswith(".zip"):
         import zipfile
 
@@ -308,6 +313,39 @@ def dict_generator(indict: dict[str, Any] | Any, pre: list[str] | None = None):
                 yield pre + [key, value]
     else:
         yield indict
+
+
+# Field that holds the records of a JSON file that are not objects (DuckDB's name for it).
+VALUE_FIELD = "json"
+
+
+def iter_fields(record: Any, prefix: str = "") -> Iterator[tuple[str, Any]]:
+    """Every field of a record with its value, as DuckDB lists the columns of the input.
+
+    Nested objects and lists are fields themselves, followed by the members of the object, or
+    of the objects in the list, as dotted paths. Unlike :func:`dict_generator`, no name is
+    left out, and a record that is not an object is the value of ``VALUE_FIELD``.
+
+    Args:
+        record: Record to walk.
+        prefix: Path of the enclosing object with a trailing dot.
+
+    Yields:
+        ``(field path, value)`` pairs.
+    """
+    if not isinstance(record, dict):
+        if record is not None:
+            yield VALUE_FIELD, record
+        return
+    for key, value in record.items():
+        path = f"{prefix}{key}"
+        yield path, value
+        if isinstance(value, dict):
+            yield from iter_fields(value, f"{path}.")
+        elif isinstance(value, (list, tuple)):
+            for member in value:
+                if isinstance(member, dict):
+                    yield from iter_fields(member, f"{path}.")
 
 
 def guess_int_size(i: int) -> str:

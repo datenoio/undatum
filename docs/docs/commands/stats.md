@@ -35,6 +35,18 @@ undatum stats nested.jsonl --flatten-nested --no-keep-nested-parents
 undatum stats workbook.xlsx --table Sheet2
 ```
 
+**Which fields are listed.** Every field of the input, on every engine: names of one letter or of digits (`2020`) too, and `_id`. A nested object or list is a field of its own (type `str`), followed by its members as dotted paths (`user`, `user.name`). Records of a JSON file that are not objects are listed as the field `json`. For Parquet, fields without a value are listed too, with the type in the file's schema.
+
+**How types are found.** It depends on what the format can hold:
+
+| Input | Strings such as `"12"` | Strings such as `"2020-01-01"` |
+|---|---|---|
+| Parquet, ORC, Arrow, Avro, BSON, Excel | `str` | `str`: these formats have types for dates |
+| JSON, JSON Lines, MessagePack, SQLite | `str` | `date` when all values of the field are ISO dates |
+| CSV, XML and other formats | `int` | `date` |
+
+Other values keep their types in the first two groups. In a file converted from CSV to one of the formats of the first group, all columns may be text; `stats` then reports `str`.
+
 **What is filled depends on the engine.** DuckDB populates missing rates, type categories, and distribution stats. `--engine python` still reports field names, uniqueness, and lengths; `mean` / `median` / `stddev` / `type_category` / `missing_rate` are often empty.
 
 **DuckDB statistics include:**

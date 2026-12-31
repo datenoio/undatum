@@ -15,6 +15,8 @@ import os
 import sys
 import tempfile
 from collections import OrderedDict
+from collections.abc import Iterator
+from contextlib import contextmanager
 from typing import Any
 
 import duckdb
@@ -28,21 +30,19 @@ from ..common.command_utils import (
     duckdb_can_decode,
     duckdb_csv_text_expr,
     duckdb_read_csv_expr,
-    get_iterable_options,
-    iter_command_rows,
     resolve_csv_delimiter,
 )
 from ..common.duckdb_config import duckdb_connection
 from ..common.engine_selector import detect_file_type, is_format_supported_by_duckdb
-from ..common.errors import ValidationError
+from ..common.errors import UndatumError, ValidationError, cli_guidance
 from ..common.format_names import format_from_name
 from ..common.json_layout import needs_python_reader
-from ..common.s3_iterable import open_iterable_with_s3
 from ..common.schema_utils import duckdb_decompose
 from ..common.tables import format_table
 from ..formats.docx import analyze_docx
 from ..io.arrow import import_pandas, records_table
 from ..io.excel import EXCEL_FORMATS
+from ..io.source import RowSource
 from ..utils import detect_encoding, get_dict_value, get_option
 
 logger = logging.getLogger(__name__)
@@ -50,6 +50,25 @@ logger = logging.getLogger(__name__)
 OBJECTS_ANALYZE_LIMIT = 10000
 
 TABULAR_ITERABLE_TYPES = ["csv", "tsv", "json", "jsonl"]
+
+
+@contextmanager
+def _reading(filename: str, compression: str | None = None) -> Iterator[None]:
+    """Report a failure to read ``filename`` as an :class:`UndatumError`.
+
+    A missing package (``ImportError``) keeps its own message and exit code.
+    """
+    try:
+        yield
+    except (UndatumError, ImportError):
+        raise
+    except Exception as e:  # each format and codec raises its own errors
+        message = f"Cannot read {filename}: {cli_guidance(str(e)) or type(e).__name__}"
+        if compression not in (None, "raw"):
+            message += (
+                f"\nThe {compression} compression may be the cause: try the decompressed file."
+            )
+        raise UndatumError(message, context={"file": filename}) from e
 
 
 def _selected_sheet_names(
@@ -350,8 +369,16 @@ def _analyze_iterable_file(
     start_page: int = 0,
     trust: bool = False,
     options: dict | None = None,
+    compression: str | None = None,
 ) -> TableSchema:
-    """Analyze a tabular file using the iterabledata row-by-row engine."""
+    """Analyze a file of any format using the iterabledata row-by-row engine.
+
+    The fields come from the first ``objects_limit`` records; all records are counted.
+
+    Raises:
+        UndatumError: The file cannot be read.
+        ImportError: The format or codec needs a package that is not installed.
+    """
     opts = {
         "encoding": encoding,
         "delimiter": delimiter,
@@ -363,6 +390,7 @@ def _analyze_iterable_file(
         opts["start_page"] = start_page
     if options:
         for key in (
+            "format_in",
             "quotechar",
             "on_error",
             "error_log",
@@ -372,15 +400,11 @@ def _analyze_iterable_file(
         ):
             if options.get(key) is not None:
                 opts[key] = options[key]
-    iterableargs = get_iterable_options(opts)
-    csv_delimiter = resolve_csv_delimiter(iterableargs, filename=filename, filetype=filetype)
-    if csv_delimiter:
-        iterableargs["delimiter"] = csv_delimiter
 
     objects = []
     total_records = 0
-    with open_iterable_with_s3(filename, mode="r", iterableargs=iterableargs) as iterable:
-        for item in iter_command_rows(iterable, opts):
+    with _reading(filename, compression):
+        for item in RowSource(filename, opts):
             total_records += 1
             if len(objects) < objects_limit:
                 if isinstance(item, dict):
@@ -399,6 +423,8 @@ def _analyze_iterable_file(
         ai_service=ai_service,
         stats=stats,
     )
+    if not table.fields and any(objects):
+        raise UndatumError(f"No fields found in {filename}", context={"file": filename})
     table.num_records = total_records
     return table
 
@@ -463,9 +489,17 @@ def analyze(
             if ftype["success"]:
                 filetype = ftype["datatype"].id()
                 if ftype["codec"] is not None:
-                    compression = ftype["codec"].id()
+                    # iterabledata 1.2's 7z codec has no id()
+                    codec_id = getattr(ftype["codec"], "id", None)
+                    compression = codec_id() if codec_id else fileext
     if filetype is None and fileext == "docx":
         filetype = "docx"
+    if filetype is None:
+        raise UndatumError(
+            f"Cannot tell the format of {filename} from its name.\n"
+            "Give it the extension of its format; undatum formats list shows them.",
+            context={"file": filename},
+        )
 
     report = ReportSchema(
         filename=filename, file_size=filesize, file_type=filetype, compression=compression
@@ -508,6 +542,8 @@ def analyze(
             and not duckdb_can_decode(filename, compression, encoding)
         ):
             use_duckdb = False
+        if engine == "auto" and filetype == "parquet" and compression not in (None, "raw"):
+            use_duckdb = False  # DuckDB reads compressed text, not compressed Parquet files
 
         duckdb_failed = False
         if use_duckdb:
@@ -553,6 +589,8 @@ def analyze(
                     delimiter=csv_delimiter,
                     conn=conn,
                 )
+                if num_records > 0 and not columns_raw:  # duckdb_decompose() hides its errors
+                    raise duckdb.Error(f"no fields found in {filename}")
                 is_flat = True
                 table.num_cols = len(columns_raw)
                 for column in columns_raw:
@@ -579,9 +617,10 @@ def analyze(
                     )
             except duckdb.Error as exc:
                 if engine == "duckdb":
-                    report.success = False
-                    report.error = str(exc)
-                    return report
+                    raise UndatumError(
+                        f"DuckDB cannot read {filename}: {exc}\nUse --engine auto or python.",
+                        context={"file": filename},
+                    ) from exc
                 logger.warning("DuckDB analyze failed, falling back to iterable path: %s", exc)
                 duckdb_failed = True
                 report.tables = []
@@ -590,12 +629,14 @@ def analyze(
 
         if not use_duckdb or duckdb_failed:
             if engine == "duckdb" and not duckdb_failed:
-                report.success = False
-                report.error = (
-                    f"Not supported file type {report.file_type} "
-                    f"or compression {report.compression}"
+                reason = f"format {filetype}, compression {compression}"
+                if table_name or options.get("flatten_nested"):
+                    reason = "--table and --flatten-nested need the Python engine"
+                raise UndatumError(
+                    f"DuckDB cannot read {filename} ({reason}).\nUse --engine auto or python.",
+                    context={"file": filename},
                 )
-            elif filetype in TABULAR_ITERABLE_TYPES:
+            if filetype in TABULAR_ITERABLE_TYPES:
                 table = _analyze_iterable_file(
                     filename,
                     filetype=filetype,
@@ -611,12 +652,14 @@ def analyze(
                     start_page=start_page,
                     trust=trust,
                     options=options,
+                    compression=compression,
                 )
                 report.tables = [table]
                 report.total_records = table.num_records
                 report.total_tables = 1
             elif fileext == "docx":
-                docx_tables = analyze_docx(filename, extract_data=True)
+                with _reading(filename):
+                    docx_tables = analyze_docx(filename, extract_data=True)
                 total = 0
                 for dtable in docx_tables:
                     table = table_from_objects(
@@ -639,10 +682,11 @@ def analyze(
                 from ..io.excel import excel_table, sheet_names
 
                 total = 0
-                for sheetname in _selected_sheet_names(
-                    sheet_names(filename), table_name, start_page
-                ):
-                    sheet = excel_table(filename, {"table": sheetname})
+                with _reading(filename, compression):
+                    names = sheet_names(filename)
+                for sheetname in _selected_sheet_names(names, table_name, start_page):
+                    with _reading(filename, compression):
+                        sheet = excel_table(filename, {"table": sheetname})
                     table = table_from_objects(
                         sheet.slice(0, objects_limit).to_pylist(),
                         table_id=sheetname,
@@ -664,15 +708,17 @@ def analyze(
                 codec = None
                 if ftype is None:
                     ftype = detect_file_type(filename)
-                if ftype.get("success") and ftype.get("codec") is not None:
-                    codec = ftype["codec"](filename, open_it=True)
-                    fileobj = codec.fileobj()
-                if fileobj is None:
-                    with open(filename, "rb") as f:
-                        data = xmltodict.parse(f, process_namespaces=False)
-                else:
-                    data = xmltodict.parse(fileobj, process_namespaces=False)
+                with _reading(filename, compression):
+                    if ftype.get("success") and ftype.get("codec") is not None:
+                        codec = ftype["codec"](filename, open_it=True)
+                        fileobj = codec.fileobj()
+                    if fileobj is None:
+                        with open(filename, "rb") as f:
+                            data = xmltodict.parse(f, process_namespaces=False)
+                    else:
+                        data = xmltodict.parse(fileobj, process_namespaces=False)
                 candidates = _seek_xml_lists(data, level=0)
+                report.total_tables = report.total_records = 0  # XML without repeated elements
                 if len(candidates) == 1:
                     fullkey = str(next(iter(candidates)))
                     table = TableSchema(id=fullkey)
@@ -742,7 +788,7 @@ def analyze(
                     codec.close()
                 elif fileobj is not None:
                     fileobj.close()
-            elif table_name:
+            else:  # every other format: ORC, Arrow, compressed Parquet, Avro, ...
                 table = _analyze_iterable_file(
                     filename,
                     filetype=filetype,
@@ -758,6 +804,7 @@ def analyze(
                     start_page=start_page,
                     trust=trust,
                     options=options,
+                    compression=compression,
                 )
                 report.tables = [table]
                 report.total_records = table.num_records

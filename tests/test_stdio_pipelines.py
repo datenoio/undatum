@@ -13,7 +13,12 @@ import sys
 import pytest
 
 from undatum.cmds.counter import count_records
-from undatum.common.stdio import detect_stream_format, spool_stdin, text_format_of
+from undatum.common.stdio import (
+    _MAGIC_CODECS,
+    detect_stream_format,
+    spool_stdin,
+    text_format_of,
+)
 from undatum.common.writer import write_stdout
 
 CSV = "a,b\n3,x\n1,y\n2,z\n5,w\n4,v\n"
@@ -71,6 +76,16 @@ def test_spool_stdin_explicit_format_wins():
     assert path.endswith(".tsv")
 
 
+@pytest.mark.parametrize("marker,codec", _MAGIC_CODECS)
+def test_spool_stdin_duckdb_checksum_is_not_a_codec(marker, codec):
+    """A DuckDB file starts with a checksum, which can equal the marker of a codec."""
+    head = marker.ljust(8, b"\x01") + b"DUCK" + (64).to_bytes(8, "little") + bytes(4096)
+    path = spool_stdin("duckdb", stream=io.BytesIO(head))
+    assert path.endswith(".duckdb")
+    compressed = marker.ljust(8, b"\x01") + b"DUCK.csv" + bytes(4096)
+    assert detect_stream_format(compressed)[1] == codec
+
+
 NESTED = {"a": 1, "n": [{"x": 1}, {"x": 2}]}
 
 
@@ -82,7 +97,9 @@ NESTED = {"a": 1, "n": [{"x": 1}, {"x": 2}]}
         ("\ufeff" + json.dumps(NESTED) + "\n", ".jsonl", 1),
         (json.dumps(NESTED, indent=2) + "\n", ".json", 2),  # as in a .json file
         ("\ufeff" + json.dumps(NESTED, indent=2), ".json", 2),
-        (json.dumps({"t": "x" * 100_000, **NESTED}, indent=2), ".json", 2),
+        pytest.param(
+            json.dumps({"t": "x" * 100_000, **NESTED}, indent=2), ".json", 2, id="long-object"
+        ),
         ((json.dumps(NESTED, indent=2) + "\n") * 3, ".jsonl", 3),  # jq .
         (json.dumps(NESTED) * 3, ".jsonl", 3),
         ("\ufeff" + (json.dumps(NESTED) + "\n") * 3, ".jsonl", 3),

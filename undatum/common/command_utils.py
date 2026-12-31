@@ -109,6 +109,7 @@ def apply_iterable_csv_delimiter(
 
 _UTF8_ENCODINGS = ("utf-8", "utf-8-sig", "ascii")
 _UTF8_SAMPLE_BYTES = 1 << 20
+_SAMPLE_CODECS = ("gz", "gzip", "zst", "bz2", "xz", "zip")
 
 
 def duckdb_can_decode(path: str, codec: str | None = None, encoding: str | None = None) -> bool:
@@ -147,7 +148,8 @@ def duckdb_can_decode(path: str, codec: str | None = None, encoding: str | None 
 
 
 def _text_sample(path: str, codec: str | None, size: int = _UTF8_SAMPLE_BYTES) -> bytes | None:
-    """The first ``size`` bytes of a file's text (decompressed for gzip and zstd), or None."""
+    """The first ``size`` bytes of a file's text, decompressed for :data:`_SAMPLE_CODECS`,
+    or None when the file cannot be read."""
     try:
         if codec in ("gz", "gzip"):
             import gzip
@@ -159,6 +161,11 @@ def _text_sample(path: str, codec: str | None, size: int = _UTF8_SAMPLE_BYTES) -
 
             with open(path, "rb") as raw, zstandard.ZstdDecompressor().stream_reader(raw) as fh:
                 return fh.read(size)
+        if codec in ("bz2", "xz", "zip"):
+            from ..utils import open_text_sample
+
+            with open_text_sample(path) as text:
+                return bytes(text.buffer.read(size))
         with open(path, "rb") as fh:
             return fh.read(size)
     except Exception:  # noqa: BLE001 - unreadable files are reported by the reader
@@ -168,8 +175,11 @@ def _text_sample(path: str, codec: str | None, size: int = _UTF8_SAMPLE_BYTES) -
 def python_reader_encoding(path: str, codec: str | None = None) -> str | None:
     """The encoding the Python reader detects for a CSV file without ``--encoding``.
 
-    UTF-8 when its first megabyte decodes, else chardet's guess (iterabledata's rule).
+    UTF-8 when its first megabyte decodes, else chardet's guess (iterabledata's rule). ``None``
+    when the file cannot be read or undatum does not decompress ``codec`` for a sample.
     """
+    if codec not in (None, "raw", *_SAMPLE_CODECS):
+        return None
     import io
 
     from iterable.datatypes.csv import detect_encoding_raw
@@ -328,7 +338,7 @@ def duckdb_read_csv_expr(
     encoding: str | None = None,
     empty_strings: bool = False,
 ) -> str:
-    """Build a DuckDB ``read_csv('path', ...)`` expression.
+    """Build a DuckDB ``read_csv('path', ...)`` expression (a subquery over it for some files).
 
     ``encoding`` (other than UTF-8) needs DuckDB's ``encodings`` extension. With ``header``
     and ``empty_strings``, empty fields are empty strings, as in the Python reader's records
@@ -337,7 +347,8 @@ def duckdb_read_csv_expr(
     With ``header`` (names from :func:`duckdb_csv_names`), the first line is the header and
     every column is text with that name, as the Python reader reads the file; DuckDB does not
     sniff the file then (its sniffer can take a later line for the header, names a numeric
-    header ``column0``, ... and trims names).
+    header ``column0``, ... and trims names). Empty lines are skipped, also in a file with one
+    column, where DuckDB takes them for records with an empty field.
     """
     escaped = filename.replace("'", "''")
     opts = duckdb_read_csv_options(
@@ -350,12 +361,21 @@ def duckdb_read_csv_expr(
         # new_line '\n' also ends lines at '\r\n', '\r' and '\r\r\n', as the csv module does;
         # without it DuckDB left the '\n' of '\r\r\n' at the start of the next row.
         opts += f", header=true, auto_detect=false, columns={{{columns}}}, new_line='\\n'"
-        if empty_strings:
+        if len(header) == 1:
+            # In a file with one column DuckDB skips empty lines, as the csv module does, only
+            # when an empty field is not NULL. It also finds one between the '\r' and '\n' of
+            # each '\r\n'. No field equals this nullstr: only quoted ones contain a line end.
+            opts += ", nullstr=chr(10), allow_quoted_nulls=false"
+        elif empty_strings:
             names = ", ".join("'" + name.replace("'", "''") + "'" for name in header)
             opts += f", force_not_null=[{names}]"
     if encoding:
         opts += ", encoding='" + encoding.replace("'", "''") + "'"
-    return f"read_csv('{escaped}'{opts})"
+    expr = f"read_csv('{escaped}'{opts})"
+    if header is not None and len(header) == 1 and not empty_strings:
+        column = '"' + header[0].replace('"', '""') + '"'
+        return f"(SELECT NULLIF({column}, '') AS {column} FROM {expr})"
+    return expr
 
 
 def duckdb_csv_text_expr(

@@ -74,7 +74,7 @@ undatum db query "SELECT 1" --db postgresql://user:pass@host/db
 | db-integration | integration tests against database services |
 | docs | Docusaurus build |
 | doc-examples | every shell example in `docs/docs` against fixtures |
-| audit | `pip-audit` (advisory) |
+| audit | `pip-audit` of the base install |
 
 `.github/workflows/benchmarks.yml` compares wall time and memory with the base branch on pull
 requests and records a 1M-row history when started by hand ([Benchmarks](./benchmarks.md)).

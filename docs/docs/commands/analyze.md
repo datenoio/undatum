@@ -37,13 +37,21 @@ undatum analyze nested.jsonl --flatten-nested
 - AI-generated field descriptions (with `--autodoc`)
 - AI-generated dataset summary (with `--autodoc`)
 
+DuckDB reads CSV, JSON, JSON Lines and Parquet, plain or compressed with gzip or zstd (Parquet:
+plain only). Every other format and codec (ORC, Arrow, `.bz2`, `.xz`, `.lz4`, compressed Parquet, ...)
+is read by the Python engine: the fields come from the first `--limit` records, and the whole file is
+read to count them. A file that cannot be read (damaged, `.7z`, `.parquet.zst`, an unknown
+extension) stops the command with an error and a non-zero exit code. `--engine duckdb` does not
+switch to the Python engine and stops as well, except for a `.json` file that holds one object: only the
+Python engine finds the records inside it.
+
 **Read and scan options:**
 - `--delimiter` — CSV/TSV separator (auto-detected when omitted: comma, semicolon, tab, or pipe)
 - `--quotechar` — CSV quote character
 - `--encoding` — file encoding
 - `--engine` — `auto` (default), `duckdb`, or `python`
 - `--table` / `--sheet` — named Excel sheet or multi-table source
-- `--limit` — max records to scan (default 10000)
+- `--limit` — max records to scan (default 10000). In JSON and JSON Lines files DuckDB reads, the limit applies to the uniqueness statistics; field names and types hold the whole file
 - `--no-scan` / `--no-stats` — skip structure scan or uniqueness stats
 - `--use-pandas` — describe the records through a pandas DataFrame (needs `pip install "undatum[pandas]"`); by default records undatum reads itself (XML, JSON) are described through Arrow
 - `--format-out` / `-O` — `text`, `json`, `yaml`, or `markdown` (also inferred from `--output`); `--json` is short for `-O json`

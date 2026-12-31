@@ -5,8 +5,7 @@ import os
 import re
 import sys
 
-import orjson
-
+from ..common import json_text
 from ..common.duckdb_config import create_duckdb_connection, get_duckdb_config_from_options
 from ..common.errors import (
     FileNotFoundError,
@@ -226,13 +225,7 @@ class SqlExecutor:
                     break
                 for row in rows:
                     record = normalize_for_json(dict(zip(columns, row, strict=False)))
-                    out.write(
-                        orjson.dumps(
-                            record,
-                            option=orjson.OPT_APPEND_NEWLINE | orjson.OPT_SERIALIZE_NUMPY,
-                            default=str,
-                        )
-                    )
+                    out.write((json_text.dumps(record, any_type=True) + "\n").encode("utf8"))
         finally:
             if output:
                 out.close()

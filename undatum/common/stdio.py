@@ -18,6 +18,8 @@ import sys
 import tempfile
 from typing import BinaryIO
 
+from .format_names import is_duckdb_header
+
 STDIN_PATH = "-"
 TEXT_FORMATS = ("csv", "tsv", "jsonl", "json")
 
@@ -70,7 +72,9 @@ def detect_stream_format(head: bytes) -> tuple[str, str | None]:
         compression codec extension. ``jsonl`` for every stream that starts with an object:
         its first bytes do not tell whether that object is the only one.
     """
-    codec = next((name for magic, name in _MAGIC_CODECS if head.startswith(magic)), None)
+    codec = None
+    if not is_duckdb_header(head):  # its first bytes are a checksum, which can be any marker
+        codec = next((name for magic, name in _MAGIC_CODECS if head.startswith(magic)), None)
     sample = head
     if codec == "gz":
         try:

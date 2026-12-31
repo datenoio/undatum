@@ -60,6 +60,75 @@ def validate_rules_chunk(
     return violations, len(chunk)
 
 
+def new_field_stats(key: str) -> dict[str, Any]:
+    """The ``stats`` aggregates of a field without values."""
+    return {
+        "key": key,
+        "uniq": {},
+        "kinds": set(),
+        "n_uniq": 0,
+        "total": 0,
+        "share_uniq": 0.0,
+        "minlen": None,
+        "maxlen": 0,
+        "avglen": 0,
+        "totallen": 0,
+    }
+
+
+def accumulate_stats(
+    item: Any, fielddata: dict[str, Any], fieldtypes: dict[str, Any], types: Any
+) -> None:
+    """Add the fields of one record to the ``stats`` aggregates.
+
+    Args:
+        item: Record.
+        fielddata: Field path -> counts, lengths, distinct values and value kinds; updated.
+        fieldtypes: Field path -> number of values of each guessed type; updated.
+        types: ``TypeGuesser`` of the run.
+    """
+    from undatum.common.field_types import value_kind
+    from undatum.utils import iter_fields
+
+    for k, v in iter_fields(item):
+        fd = fielddata.get(k)
+        if fd is None:
+            fd = fielddata[k] = new_field_stats(k)
+            fieldtypes[k] = {"key": k, "types": {}}
+        fd["kinds"].add(value_kind(v))
+        value = _digest(v) if isinstance(v, (dict, list, tuple)) else v
+        try:
+            seen = fd["uniq"].get(value, 0)
+        except TypeError:  # not hashable, such as BSON decimals
+            value = _digest(v)
+            seen = fd["uniq"].get(value, 0)
+        fd["uniq"][value] = seen + 1
+        fd["total"] += 1
+        if seen == 0:
+            fd["n_uniq"] += 1
+        fl = len(str(v))
+        if fd["minlen"] is None or fl < fd["minlen"]:
+            fd["minlen"] = fl
+        fd["maxlen"] = max(fd["maxlen"], fl)
+        fd["totallen"] += fl
+        counts = fieldtypes[k]["types"]
+        thetype = types.base(k, v)
+        counts[thetype] = counts.get(thetype, 0) + 1
+
+
+def _digest(value: Any) -> bytes:
+    """A key for a distinct value that cannot be one itself (nested values are not kept)."""
+    import json
+
+    import xxhash
+
+    try:
+        text = json.dumps(value, sort_keys=True, default=str)
+    except (TypeError, ValueError):  # keys of several types
+        text = repr(value)
+    return xxhash.xxh3_128_digest(text.encode("utf-8", "surrogatepass"))
+
+
 def stats_accumulate_chunk(
     payload: tuple[list[Any], bool],
 ) -> tuple[dict[str, Any], dict[str, Any], int]:
@@ -73,7 +142,7 @@ def stats_accumulate_chunk(
         ``(fielddata, fieldtypes, count)`` partial aggregates.
     """
     chunk, nodates = payload
-    from undatum.utils import TypeGuesser, dict_generator
+    from undatum.utils import TypeGuesser
 
     qd = None
     if not nodates:
@@ -85,46 +154,7 @@ def stats_accumulate_chunk(
     fielddata: dict[str, Any] = {}
     fieldtypes: dict[str, Any] = {}
     for item in chunk:
-        for i in dict_generator(item):
-            if len(i) == 0:
-                continue
-            if i[0].isdigit():
-                continue
-            if len(i[0]) == 1:
-                continue
-            k = ".".join(i[:-1])
-            v = i[-1]
-            if k not in fielddata:
-                fielddata[k] = {
-                    "key": k,
-                    "uniq": {},
-                    "n_uniq": 0,
-                    "total": 0,
-                    "share_uniq": 0.0,
-                    "minlen": None,
-                    "maxlen": 0,
-                    "avglen": 0,
-                    "totallen": 0,
-                }
-            fd = fielddata[k]
-            uniqval = fd["uniq"].get(v, 0)
-            fd["uniq"][v] = uniqval + 1
-            fd["total"] += 1
-            if uniqval == 0:
-                fd["n_uniq"] += 1
-            fl = len(str(v))
-            if fd["minlen"] is None:
-                fd["minlen"] = fl
-            else:
-                fd["minlen"] = fl if fl < fd["minlen"] else fd["minlen"]
-            fd["maxlen"] = fl if fl > fd["maxlen"] else fd["maxlen"]
-            fd["totallen"] += fl
-
-            if k not in fieldtypes:
-                fieldtypes[k] = {"key": k, "types": {}}
-            ft = fieldtypes[k]
-            thetype = types.base(k, v)
-            ft["types"][thetype] = ft["types"].get(thetype, 0) + 1
+        accumulate_stats(item, fielddata, fieldtypes, types)
 
     return fielddata, fieldtypes, len(chunk)
 
@@ -150,6 +180,7 @@ def merge_stats_partials(
                 fielddata[key] = {
                     "key": key,
                     "uniq": dict(src["uniq"]),
+                    "kinds": set(src["kinds"]),
                     "n_uniq": src["n_uniq"],
                     "total": src["total"],
                     "share_uniq": 0.0,
@@ -165,6 +196,7 @@ def merge_stats_partials(
                 dst["uniq"][val] = prev + cnt
                 if prev == 0:
                     dst["n_uniq"] += 1
+            dst["kinds"] |= src["kinds"]
             dst["total"] += src["total"]
             if src["minlen"] is not None:
                 if dst["minlen"] is None:

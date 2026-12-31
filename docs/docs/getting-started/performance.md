@@ -38,7 +38,7 @@ Python engine; `--sheet`, `--table` and `--start-page` of a spreadsheet are appl
 | Commands | With `--engine auto` | ORC, Arrow/Feather, spreadsheets |
 |----------|----------------------|--------------------|
 | `rename`, `fill`, `replace`, `search`, `head`, `slice`, `select`, `--where`, `--add` | one DuckDB query for every step, with the records of the Python engine (contract tests) | DuckDB |
-| `convert` | one `COPY` for CSV and Parquet output, and for JSON Lines when the text equals the Python writer's | DuckDB |
+| `convert` | one `COPY` for CSV, Parquet, JSON Lines and JSON output when it writes what the Python engine writes | DuckDB |
 | `sort`, `uniq`, `frequency` | DuckDB | DuckDB |
 | `count` | DuckDB | the row count stored in the file (also DBF) |
 | `stats`, `schema`, `analyze`, `join`, `sample` | DuckDB | Python reader |
@@ -78,6 +78,12 @@ Details:
   space after `:` and `,`). Inputs with timestamps, intervals, decimals, 32-bit floats, UUIDs or
   binary values (and, for CSV output, booleans or nested values) are converted by the Python
   engine, whose text differs for them.
+- `convert` writes numbers, text, dates and times in JSON Lines and JSON as the Python engine
+  does; in a JSON array DuckDB puts every record on its own line. NaN and infinities become
+  `null`. Columns with times, mixed values, or nested timestamps, decimals or binary values, and
+  files with a control character such as `ESC` or a double below 1e-4 or from 1e16 on, are
+  converted by the Python engine, also with `--engine duckdb` (1M rows: 3.3-4.6 s, against 0.8 s
+  with `COPY`).
 - Row commands, `sort`, `sample` and `join` write CSV, JSON Lines and Parquet files with one
   `COPY` when its values are the Python writer's; JSON Lines are byte for byte the same (1M rows:
   `rename` 1.2 s instead of 2.6 s). Timestamps, times, decimals, 32-bit floats, UUIDs, binary
@@ -88,10 +94,14 @@ Details:
 - JSON and JSON Lines files are scanned once before DuckDB reads them (about 0.3 s for 1M
   records), because DuckDB's own type detection looks only at the first 20,480 records and loses
   later values that do not fit. `head` and `slice --end` scan only the records they read.
+- `schema` and `analyze` check larger JSON files in the same way, also that columns of dates hold
+  nothing else (1M records: `schema` 0.9 s, `analyze` 1.1 s). When the first 20,480 records do not
+  show every type, or a field holds objects or arrays, DuckDB looks for the types in the whole
+  file, which takes another 1 to 1.5 s.
 - JSON records with missing keys, or with values of different types in one field, are written by
   the Python engine when the output is JSON, JSON Lines or another format that keeps each
   record's own fields: a DuckDB table would write `null` for a missing key and text for mixed
-  values. That takes longer (1M records with a missing key: `rename` 3.0 s instead of 1.3 s
+  values. That takes longer (1M records with a missing key: `rename` 4.1 s instead of 1.3 s
   without). For CSV (missing keys) and Parquet DuckDB runs: missing keys are empty or null, and a
   Parquet column of mixed values is JSON text.
 - ORC and Arrow inputs are read stripe by stripe or batch by batch, so peak memory grows with

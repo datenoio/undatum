@@ -78,13 +78,14 @@ def test_csv_files_write_empty_fields_unquoted(files, tmp_path, command):
     assert texts["duckdb"] == b"k,v\r\nb,1\r\n,2\r\na,3\r\n,4\r\n"
 
 
-def test_partitioned_csv_writes_empty_fields_unquoted(files, tmp_path):
-    left, _ = files
+def test_partitioned_csv_writes_empty_fields_unquoted(tmp_path):
+    # Two columns are left beside the key; a single one is in test_csv_one_column.py.
+    path = tmp_path / "data.csv"
+    path.write_text('k,v,w\nb,1,x\n,2,y\n"",4,z\n', encoding="utf8")
     out = tmp_path / "parts"
-    _run("convert", "-e", "duckdb", left, str(out), "--partition-by", "v", "-O", "csv")
-    texts = sorted(path.read_text(encoding="utf8") for path in out.rglob("*.csv"))
-    assert all('""' not in text for text in texts)
-    assert any(text.splitlines()[1:] == [""] for text in texts)
+    _run("convert", "-e", "duckdb", str(path), str(out), "--partition-by", "v", "-O", "csv")
+    texts = sorted(part.read_text(encoding="utf8") for part in out.rglob("*.csv"))
+    assert [text.splitlines()[1:] for text in texts] == [[",y"], [",z"], ["b,x"]]
 
 
 def test_stats_still_count_empty_fields_as_missing(files, tmp_path):
