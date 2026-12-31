@@ -213,11 +213,10 @@ class _Color(Enum):
     BLUE = "blue"
 
 
-def _described(annotation, *, is_list=False, is_file=False, path_type=None, choices=None):
-    """A parameter as typer 0.29 builds it: no ``type``, a ``type_descriptor``."""
+def _described(annotation, *, is_file=False, path_type=None, choices=None):
+    """A parameter as typer 0.31 builds it: no ``type``, a ``type_descriptor`` without ``is_list``."""
     descriptor = SimpleNamespace(
         annotation=annotation,
-        is_list=is_list,
         is_file=is_file,
         is_path=path_type is not None,
         path_type=path_type,
@@ -230,7 +229,7 @@ def _described(annotation, *, is_list=False, is_file=False, path_type=None, choi
     ("param", "expected"),
     [
         (_described(str), ("str", None)),
-        (_described(list[int], is_list=True), ("int", None)),
+        (_described(list[int]), ("int", None)),
         (_described(str, is_file=True), ("filename", None)),
         (_described(str, path_type="dir"), ("directory", None)),
         (_described(str, path_type="file"), ("file", None)),

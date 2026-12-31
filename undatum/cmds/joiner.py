@@ -142,8 +142,8 @@ class Joiner:
 
                 query = f"""
                     SELECT *
-                    FROM ({read_expr1}) t1
-                    {join_type_sql} JOIN ({read_expr2}) t2
+                    FROM {read_expr1} t1
+                    {join_type_sql} JOIN {read_expr2} t2
                     ON {on_clause}
                 """
 
