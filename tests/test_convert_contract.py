@@ -221,13 +221,17 @@ def test_json_dates_are_written_by_duckdb(tmp_path, caplog, output):
     assert any("written by DuckDB" in message for message in caplog.messages)
 
 
-# ``.json`` files that are no array: DuckDB alone would give an object as one record, and only
-# DuckDB reads JSON Lines.
+# ``.json`` files that are no plain array: DuckDB alone would give an object, or an array after a
+# byte order mark, as one record, and only DuckDB reads JSON Lines and other rows of objects.
 ITEMS = [{"id": 1, "name": "a"}, {"id": 2, "name": "b"}]
 JSON_FILES = {
     "object": json.dumps({"total": 2, "items": ITEMS}),
     "indented_object": json.dumps({"total": 2, "items": ITEMS}, indent=2),
     "lines": "".join(json.dumps(row) + "\n" for row in ITEMS),
+    "indented_objects": "".join(json.dumps(row, indent=2) + "\n" for row in ITEMS),
+    "adjacent_objects": "".join(map(json.dumps, ITEMS)),
+    "marked_array": "\ufeff" + json.dumps(ITEMS),
+    "marked_lines": "\ufeff" + "".join(json.dumps(row) + "\n" for row in ITEMS),
 }
 
 

@@ -5,7 +5,7 @@ from typing import Any
 
 from ..constants import DUCKABLE_CODECS, DUCKABLE_FILE_TYPES
 from .command_utils import duckdb_csv_encoding
-from .json_layout import json_layout
+from .json_layout import needs_python_reader
 
 logger = logging.getLogger(__name__)
 
@@ -88,8 +88,8 @@ def detect_engine(
 
     logger.debug("File filetype %s and compression %s", filetype, compression)
 
-    if engine != "python" and filetype == "json" and json_layout(fromfile) == "object":
-        logger.info("%s holds one JSON object; using the Python engine", fromfile)
+    if engine != "python" and filetype == "json" and needs_python_reader(fromfile):
+        logger.info("%s holds one JSON document; using the Python engine", fromfile)
         return "iterable"
 
     if engine == "auto":

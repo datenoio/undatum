@@ -67,7 +67,8 @@ def detect_stream_format(head: bytes) -> tuple[str, str | None]:
 
     Returns:
         A format id (``parquet``, ``json``, ``jsonl``, ``tsv`` or ``csv``) and an optional
-        compression codec extension.
+        compression codec extension. ``jsonl`` for every stream that starts with an object:
+        its first bytes do not tell whether that object is the only one.
     """
     codec = next((name for magic, name in _MAGIC_CODECS if head.startswith(magic)), None)
     sample = head
@@ -94,6 +95,9 @@ def detect_stream_format(head: bytes) -> tuple[str, str | None]:
 def spool_stdin(format_in: str | None = None, stream: BinaryIO | None = None) -> str:
     """Copy standard input to a temporary file and return its path.
 
+    A stream that is one JSON object over several lines gives the records of a ``.json`` file
+    with that object; one object on one line is a JSON Lines record.
+
     Args:
         format_in: Explicit input format; detected from the first bytes when omitted.
         stream: Binary stream to read (defaults to ``sys.stdin.buffer``).
@@ -112,6 +116,13 @@ def spool_stdin(format_in: str | None = None, stream: BinaryIO | None = None) ->
         target.write(head)
         shutil.copyfileobj(source, target)
     _spooled.append(path)
+    if format_in is None and fmt == "jsonl":
+        from .json_layout import holds_indented_object
+
+        if holds_indented_object(path):
+            document = path.removesuffix(suffix) + suffix.replace("jsonl", "json")
+            os.replace(path, document)
+            _spooled[-1] = path = document
     return path
 
 

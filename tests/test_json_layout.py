@@ -1,4 +1,4 @@
-"""``.json`` files that hold one object or JSON Lines: every reader finds the same records."""
+"""JSON files that are no plain array or JSON Lines: every reader finds the same records."""
 
 from __future__ import annotations
 
@@ -12,6 +12,7 @@ import zstandard
 from typer.testing import CliRunner
 
 from undatum.common.json_layout import json_layout
+from undatum.common.s3_iterable import open_iterable
 from undatum.core import app
 from undatum.io import open_source
 
@@ -22,10 +23,27 @@ RECORDS = [
     {"name": "y", "value": 1, "city": "Oslo"},
     {"name": "x", "value": 2, "city": "Paris"},
 ]
+MARK = "\ufeff"  # byte order mark
+LINES = "".join(json.dumps(record) + "\n" for record in RECORDS)
+INDENTED = "".join(json.dumps(record, indent=2) + "\n" for record in RECORDS)  # jq .
+ADJACENT = "".join(json.dumps(record) for record in RECORDS)
 FILES = {
     "object": json.dumps({"total": 3, "items": RECORDS}),
     "indented_object": json.dumps({"links": [1], "meta": {"q": 1}, "items": RECORDS}, indent=2),
-    "lines": "".join(json.dumps(record) + "\n" for record in RECORDS),
+    "lines": LINES,
+    "indented_objects": INDENTED,
+    "adjacent_objects": ADJACENT,
+    "marked_array": MARK + json.dumps(RECORDS),
+    "marked_object": MARK + json.dumps({"total": 3, "items": RECORDS}, indent=2),
+    "marked_lines": MARK + LINES,
+    "marked_indented_objects": MARK + INDENTED,
+}
+# In a ``.jsonl`` file every object at the root is a record.
+LINES_FILES = {
+    "indented_objects": INDENTED,
+    "adjacent_objects": ADJACENT,
+    "marked_lines": MARK + LINES,
+    "marked_adjacent_objects": MARK + ADJACENT,
 }
 BLOCK = 1 << 20
 
@@ -38,15 +56,27 @@ BLOCK = 1 << 20
         ('{"t": "} {", "items": [{"a": "}\\n{"}]}', "object"),
         ('{\n "items": [\n  {"a": 1},\n  {"a": 2}\n ]\n}\n', "object"),
         ('{"a": 1}\n{"a": 2}', "lines"),
-        ('\n{"a": 1}\r\n\r\n{"a": 2}\r\n', "lines"),
+        ('{"a": 1}\r\n\r\n{"a": 2}\r\n', "lines"),
         ('{"t": "} {"}\n{"t": 1}\n', "lines"),
         ('[{"a": 1}]', "other"),
-        ('{\n "a": 1\n}\n{\n "a": 2\n}', "other"),
-        ('{"a": 1}{"a": 2}', "other"),
+        ('{\n "a": 1\n}\n{\n "a": 2\n}', "objects"),
+        ('{\n "a": 1\n}\n{"a": 2}\n', "objects"),
+        ('{"a": 1}{"a": 2}', "objects"),
+        ('{"a": 1} {"a": 2}\n{"a": 3}\n', "objects"),
+        ('{"t": "} {"}{"t": 1}', "objects"),
+        ('{"t": "\\"} {"} {"t": 1}', "objects"),
+        # DuckDB does not read these by line
+        ('\n{"a": 1}\n{"a": 2}\n', "objects"),
+        (MARK + '{"a": 1}\n{"a": 2}\n', "objects"),
+        (MARK + '{"a": 1}', "object"),
+        (MARK + '[{"a": 1}]', "other"),
+        (MARK, "other"),
         ("", "other"),
         # The line break between two records at the end of the block that is read first
         *(('{"a": "' + "x" * (BLOCK - n) + '"}\n{"a": 2}', "lines") for n in (8, 9, 10, 11)),
-        ('{\n"a": "' + "x" * (BLOCK - 10) + '"}\n{"a": 2}', "other"),
+        ('{\n"a": "' + "x" * (BLOCK - 10) + '"}\n{"a": 2}', "objects"),
+        *(('{"a": "' + "x" * (BLOCK - n) + '"}{"a": 2}', "objects") for n in (8, 9, 10, 11)),
+        *(('{"a": "' + "x" * (BLOCK - n) + '} {"}', "object") for n in (8, 9, 10, 11)),
     ],
 )
 def test_layout(tmp_path, text, expected):
@@ -82,6 +112,49 @@ def test_compressed_files(tmp_path, name, suffix, compress):
         assert result.stdout.strip() == "3", engine
 
 
+@pytest.mark.parametrize("block", [1, 7, 1 << 20])
+@pytest.mark.parametrize("name", sorted(LINES_FILES))
+def test_objects_are_read_in_blocks(tmp_path, monkeypatch, name, block):
+    monkeypatch.setattr("undatum.io.json_iterable._BLOCK_CHARS", block)
+    path = tmp_path / "in.jsonl"
+    path.write_text(LINES_FILES[name], encoding="utf8")
+    iterable = open_iterable(str(path))
+    try:
+        assert list(iterable) == RECORDS
+        iterable.reset()
+        assert iterable.read_bulk(2) == RECORDS[:2]
+        assert iterable.read_bulk(2) == RECORDS[2:]
+        assert iterable.read_bulk(2) == []
+    finally:
+        iterable.close()
+
+
+def test_values_that_are_no_objects_are_read_whole(tmp_path, monkeypatch):
+    monkeypatch.setattr("undatum.io.json_iterable._BLOCK_CHARS", 1)
+    path = tmp_path / "in.jsonl"
+    path.write_text(MARK + '{"a": 1}\n-12.5e3 null "x"[1, 2]\n17', encoding="utf8")
+    assert list(open_source(str(path))) == [{"a": 1}, -12500.0, None, "x", [1, 2], 17]
+
+
+@pytest.mark.parametrize("name", ["in.json", "in.jsonl"])
+@pytest.mark.parametrize(
+    ("text", "line", "kept"),
+    [
+        ('{\n "a": 1\n}\n{\n "a": x\n}\n{\n "a": 3\n}\n', 5, [1, 3]),
+        ('{"a": 1}{"a": x}{"a": 3}', 1, [1, 3]),
+        (MARK + '{"a": 1}\n{"a": x}\n{"a": 3}\n', 2, [1, 3]),
+        (MARK + '{"a": 1}\n{"a": [2,\n{"a": 3}\n{"a": 4}\n', 4, [1, 3, 4]),
+        ('{\n "a": 1\n}\n{\n "a": ', 5, [1]),
+    ],
+)
+def test_errors_name_the_line_and_can_be_skipped(tmp_path, name, text, line, kept):
+    path = tmp_path / name
+    path.write_text(text, encoding="utf8")
+    with pytest.raises(ValueError, match=rf"{name}:{line}: .* line {line} column"):
+        list(open_source(str(path)))
+    assert [row["a"] for row in open_source(str(path), {"on_error": "skip"})] == kept
+
+
 COMMANDS = [
     ["analyze", "in.json", "--format-out", "json"],
     ["count", "in.json"],
@@ -102,14 +175,19 @@ COMMANDS = [
 ]
 
 
-def _output(directory, monkeypatch, text, args):
+def _output(directory, monkeypatch, text, args, name="in.json"):
     directory.mkdir(exist_ok=True)
-    (directory / "in.json").write_text(text, encoding="utf8")
+    (directory / name).write_text(text, encoding="utf8")
+    args = [name if arg == "in.json" else arg for arg in args]
     monkeypatch.chdir(directory)  # results name the file
     result = runner.invoke(app, args)
     assert result.exit_code == 0, result.output
     if args[0] == "analyze":
-        return {**json.loads(result.stdout), "file_size": None}
+        return {**json.loads(result.stdout), "file_size": None, "metadata": None}  # its encoding
+    if args[0] == "join":  # DuckDB writes null for a field a record does not have
+        text = result.stdout
+        rows = json.loads(text) if text[0] == "[" else [*map(json.loads, text.splitlines())]
+        return [{key: value for key, value in row.items() if value is not None} for row in rows]
     if args[0] == "stats":  # the rest of the report depends on the engine
         report = json.loads(result.stdout)
         return {key: report[key] for key in ("count", "num_fields", "fieldtypes", "fields")}
@@ -124,6 +202,16 @@ def test_commands_find_the_records_of_an_array(tmp_path, monkeypatch, args, engi
     expected = _output(tmp_path / "array", monkeypatch, json.dumps(RECORDS), args)
     for name, text in FILES.items():
         assert _output(tmp_path / name, monkeypatch, text, args) == expected, name
+
+
+@pytest.mark.parametrize("engine", ["auto", "duckdb", "python"])
+@pytest.mark.parametrize("args", COMMANDS, ids=lambda args: "-".join(args[::2]))
+def test_commands_find_the_records_of_json_lines(tmp_path, monkeypatch, args, engine):
+    monkeypatch.setenv("UNDATUM_CACHE", "0")
+    args = [*args, "--engine", engine]
+    expected = _output(tmp_path / "lines", monkeypatch, LINES, args, "in.jsonl")
+    for name, text in LINES_FILES.items():
+        assert _output(tmp_path / name, monkeypatch, text, args, "in.jsonl") == expected, name
 
 
 @pytest.mark.parametrize("name", sorted(FILES))

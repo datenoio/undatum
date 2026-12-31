@@ -65,11 +65,14 @@ surfaces that share the same command implementations.
    the output can hold: `records` (JSON-like), `table` (CSV) or `typed` (Parquet, filters,
    counts). Do not call `read_json_auto` directly for record output: it takes types from a
    sample and loses later values that do not fit.
-6. `.json` files that are no array: `json_layout()` (`undatum/common/json_layout.py`) tells one
-   object (`{"items": [...]}`) from JSON Lines. DuckDB would give an object as one record, so
-   `duckdb_from()`, `duckdb_relation()` and `detect_engine()` leave it to the Python reader,
-   which finds the list of records; queries only DuckDB can run (`sql`, `schema`, the Data API)
-   use a copy of those records. JSON Lines are opened with the JSON Lines reader.
+6. JSON files that are no plain array: `json_layout()` (`undatum/common/json_layout.py`) tells
+   one object (`{"items": [...]}`) from JSON Lines and from objects one after another in any
+   other way (`jq .`). DuckDB would give an object, or an array after a byte order mark, as one
+   record, so `duckdb_from()`, `duckdb_relation()` and `detect_engine()` leave the files named by
+   `needs_python_reader()` to the Python reader, which finds the list of records; queries only
+   DuckDB can run (`sql`, `schema`, the Data API) use a copy of those records. `open_json()`
+   chooses the Python reader: iterabledata's for JSON or JSON Lines, or those of
+   `undatum/io/json_iterable.py` for byte order marks and objects that are not one per line.
 
 ## Write path
 
