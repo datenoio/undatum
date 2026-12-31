@@ -27,7 +27,7 @@ from typing import TYPE_CHECKING, Any, TypeVar, cast
 
 from ..common.engine_selector import validate_engine
 from ..common.errors import DependencyError, UndatumError
-from ..io import RowSource, side_options
+from ..io import RowSource, side_options, sink_format
 from ..ops import (
     CatConfig,
     DedupConfig,
@@ -54,7 +54,7 @@ from ..ops import (
     write_rows,
 )
 from ..ops.base import quote
-from ..ops.runner import may_fit
+from ..ops.runner import json_shape, may_fit
 from .results import QueryResult, StatsResult
 
 if TYPE_CHECKING:
@@ -249,6 +249,7 @@ class Dataset:
         workload: Workload = "row",
         keep_open: bool = False,
         columns: list[str] | None = None,
+        format_out: str | None = None,
     ) -> T | None:
         """Run the plan as one DuckDB query: ``fetch(conn, query)``, or ``None`` to use Python.
 
@@ -268,6 +269,7 @@ class Dataset:
             keep_open: ``fetch`` returns a generator that closes the connection.
             columns: The only columns ``fetch`` uses, when the plan has no steps (an Arrow
                 reader then reads only them).
+            format_out: Format ``fetch`` writes the records in (``matches=None``).
         """
         options = {**self._spec.options, **(extra or {})}
         engine = validate_engine(options.get("engine"))
@@ -281,6 +283,8 @@ class Dataset:
         source: Any = (
             RowSource(spec.path, options) if spec.path is not None else _TableSource(spec.table)
         )
+        if matches == "values" and source.format_id in ("json", "jsonl"):
+            return None  # Arrow types would change some records: missing keys, mixed values
         if not source.duckdb_readable():
             return None
         try:
@@ -293,7 +297,10 @@ class Dataset:
             return None
         handed_over = False
         try:
-            relation = source.duckdb_relation(conn, None if steps else columns)
+            shape, rows = ("typed", None) if matches else json_shape(steps, format_out)
+            relation = source.duckdb_relation(
+                conn, None if steps else columns, shape=shape, rows=rows
+            )
             if relation is not None and matches is not None:
                 relation = _python_relation(conn, relation, source, matches)
             query = (
@@ -371,7 +378,9 @@ class Dataset:
             Converter().convert(self._spec.path, path, {**self._spec.options, **options})
             return
         written = self._sql(
-            lambda conn, query: write_query(conn, query, path, format_out), matches=None
+            lambda conn, query: write_query(conn, query, path, format_out),
+            matches=None,
+            format_out=sink_format(path, format_out),
         )
         if written is None:
             write_rows(self._rows(), path, format_out=format_out)
@@ -1261,7 +1270,7 @@ class _TableSource:
     def duckdb_readable(self) -> bool:
         return True
 
-    def duckdb_relation(self, conn: Any, columns: list[str] | None = None) -> str:
+    def duckdb_relation(self, conn: Any, columns: list[str] | None = None, **_: Any) -> str:
         name = f"undatum_frame_{next(_frame_names)}"
         conn.register(name, self.table if columns is None else self.table.select(columns))
         return name
@@ -1303,10 +1312,10 @@ def _python_relation(conn: Any, relation: str, source: Any, matches: str) -> str
 
     CSV is text in both readers, but DuckDB reads empty fields as NULL (the Python reader
     gives ``''``) and can take other names from the header (a byte-order mark, repeated or
-    padded names, a first line it does not take for a header). DuckDB types JSON values
-    (dates in strings, integers and floats in one column), so JSON serves only
-    ``matches="rows"``. Typed formats match unless a column has a type whose Python values
-    differ, or (Parquet) an Arrow duration that DuckDB reads as integers.
+    padded names, a first line it does not take for a header). JSON never gets here with
+    ``matches="values"``: the plan runs on the Python engine. Typed formats match unless a
+    column has a type whose Python values differ, or (Parquet) an Arrow duration that DuckDB
+    reads as integers.
     """
     fmt = source.format_id
     if fmt not in ("csv", "tsv"):

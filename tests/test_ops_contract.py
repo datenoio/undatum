@@ -279,3 +279,179 @@ def test_python_engine_for_options_duckdb_cannot_honour(tmp_path, caplog):
             str(tmp_path / "o.jsonl"),
         )
     assert any("Python engine" in message for message in caplog.messages)
+
+
+# JSON Lines whose values DuckDB's own type detection changes or drops: it samples 20,480
+# records and turns date-like strings into dates.
+LATE = 29_000
+JSON_INPUTS = {
+    "late_values_after_nulls": [{"a": 1, "b": None}] * LATE + [{"a": 1, "b": n} for n in range(9)],
+    "late_decimal": [{"a": 1, "b": 1}] * LATE + [{"a": 1, "b": 2.5}],
+    "late_field": [{"a": 1}] * LATE + [{"a": 1, "b": 3}],
+    "late_number_and_object_in_text": [{"a": 1, "b": "s"}] * LATE
+    + [{"a": 1, "b": 5}, {"a": 1, "b": {"k": 1}}],
+    "late_nested_key": [{"a": 1, "b": {"x": 1}}] * LATE + [{"a": 1, "b": {"x": 1, "y": 2}}],
+    "late_nested_decimal": [{"a": 1, "b": [1]}] * LATE + [{"a": 1, "b": [2.5]}],
+    "date_not_iso": [{"a": "31-12-2020"}, {"a": "01-02-2021"}],
+    "time": [{"a": "10:30"}, {"a": "23:59"}],
+    "timestamp": [{"a": "2020-01-01 10:00:00"}, {"a": "2020-01-02T10:00:00Z"}],
+    "epoch": [{"a": "epoch"}, {"a": "infinity"}],
+    "uuid": [{"a": "A0EEBC99-9C0B-4EF8-BB6D-6BB9BD380A11"}],
+    "nested_date": [{"a": {"day": "31-12-2020", "at": ["10:30"]}}],
+    "whole_numbers_among_decimals": [{"a": 1}, {"a": 2.5}, {"a": 3.0}],
+    "nested_whole_numbers_among_decimals": [{"a": [1, 2.5]}],
+    "mixed_types": [{"a": 1}, {"a": "x"}, {"a": True}, {"a": None}, {"a": [1]}, {"a": {"k": 1.0}}],
+    "nested_mixed_types": [{"a": [1, "x", None]}],
+    "missing_keys": [{"a": 1, "b": 2}, {"a": 2}, {"b": None, "c": 3}],
+    "nested_missing_keys": [{"a": {"x": 1}}, {"a": {"y": 2}}, {"a": {"x": None}}],
+    "integers_beyond_64_bits": [{"a": 2**63 + 5}, {"a": 3}],
+    "large_ids": [{"a": 1234567890123456789}, {"a": -(2**63)}],
+    "names_that_differ_by_case": [{"a": 1, "A": 2}],
+    "names_with_a_number": [{"a": 1, "a_1": 2}],
+    "odd_names": [{"x.y": 1, "p/q~r": None, "it's": "s", 'say "hi"': True, " ": 0}],
+    "many_different_keys": [{f"k{n}": n} for n in range(300)],
+    "explicit_nulls": [{"a": None, "b": 1}, {"a": 2, "b": None}],
+    "empty_containers": [{"a": {}, "b": []}, {"a": {}, "b": []}],
+}
+JSON_OPERATIONS = {
+    "rename": ("rename", RenameConfig(mapping={"zz": "z"})),
+    "head": ("head", HeadConfig(limit=LATE + 100)),
+    "slice": ("slice", SliceConfig(start=1)),
+    "where": ("where", WhereConfig(where="1 = 1")),
+}
+
+
+def _write_json(path, records):
+    lines = [json.dumps(record, separators=(",", ":")) for record in records]
+    if path.suffix == ".json":
+        path.write_text("[" + ",\n".join(lines) + "]", encoding="utf8")
+    else:
+        path.write_text("\n".join(lines) + "\n", encoding="utf8")
+    return path
+
+
+@pytest.mark.parametrize("engine", ["auto", "duckdb", "python"])
+@pytest.mark.parametrize("name", sorted(JSON_INPUTS))
+def test_json_values_survive_every_operation(tmp_path, caplog, name, engine):
+    records = JSON_INPUTS[name]
+    source = _write_json(tmp_path / "in.jsonl", records)
+    for label, (operation, cfg) in JSON_OPERATIONS.items():
+        out = tmp_path / f"{label}.jsonl"
+        with caplog.at_level("WARNING", logger="undatum"):
+            run(operation, cfg, open_source(str(source)), str(out), engine=engine)
+        expected = records[1:] if label == "slice" else records
+        # repr() tells 1 from 1.0 and True, which == does not.
+        assert repr(_read_output(out)) == repr(expected), label
+    assert not caplog.messages  # the engine is chosen before anything fails
+
+
+@pytest.mark.parametrize("engine", ["auto", "python"])
+def test_json_arrays_keep_their_values(tmp_path, engine):
+    records = JSON_INPUTS["late_decimal"]
+    source = _write_json(tmp_path / "in.json", records)
+    for operation, cfg in JSON_OPERATIONS.values():
+        out = tmp_path / "out.json"
+        run(operation, cfg, open_source(str(source)), str(out), engine=engine)
+        expected = records[1:] if operation == "slice" else records
+        assert repr(json.loads(out.read_text(encoding="utf8"))) == repr(expected)
+
+
+@pytest.mark.parametrize(
+    ("name", "expected"),
+    [
+        ("late_values_after_nulls", "DuckDB engine"),
+        ("date_not_iso", "DuckDB engine"),
+        ("nested_date", "DuckDB engine"),
+        ("explicit_nulls", "DuckDB engine"),
+        ("large_ids", "DuckDB engine"),
+        ("names_with_a_number", "DuckDB engine"),
+        ("missing_keys", "Python engine"),
+        ("whole_numbers_among_decimals", "Python engine"),
+        ("mixed_types", "Python engine"),
+    ],
+)
+def test_json_uses_duckdb_when_it_keeps_the_records(tmp_path, caplog, name, expected):
+    source = _write_json(tmp_path / "in.jsonl", JSON_INPUTS[name])
+    with caplog.at_level("DEBUG", logger="undatum.ops.runner"):
+        run("rename", RenameConfig(), open_source(str(source)), str(tmp_path / "o.jsonl"))
+    assert any(f"rename: {expected}" in message for message in caplog.messages)
+
+
+@pytest.mark.parametrize("engine", ["auto", "duckdb"])
+def test_parquet_keeps_every_field_and_value_of_json(tmp_path, caplog, engine):
+    # One type per column: missing keys are nulls and whole numbers among decimals doubles.
+    records = [{"a": 1, "day": "31-12-2020"}] * LATE + [{"a": 2.5, "b": {"x": 1}}]
+    source = _write_json(tmp_path / "in.jsonl", records)
+    out = tmp_path / "out.parquet"
+    with caplog.at_level("DEBUG", logger="undatum.ops.runner"):
+        run("rename", RenameConfig(), open_source(str(source)), str(out), engine=engine)
+    assert any("DuckDB engine" in message for message in caplog.messages)
+    written = pq.read_table(out).to_pylist()
+    assert written[0] == {"a": 1.0, "day": "31-12-2020", "b": None}
+    assert written[-1] == {"a": 2.5, "day": None, "b": {"x": 1}}
+
+
+@pytest.mark.parametrize("engine", ["auto", "duckdb", "python"])
+def test_csv_of_json_with_missing_keys(tmp_path, engine):
+    source = _write_json(tmp_path / "in.jsonl", [{"a": 1, "b": "x"}, {"b": ""}, {"a": 2, "c": 1.5}])
+    for operation, cfg, expected in [
+        ("rename", RenameConfig(), "a,b,c\r\n1,x,\r\n,,\r\n2,,1.5\r\n"),
+        # Python fills only the fields a record has, or the ones that are named.
+        ("fill", FillConfig(value="-"), "a,b,c\r\n1,x,\r\n,-,\r\n2,,1.5\r\n"),
+        ("fill", FillConfig(fields=("b",), value="-"), "a,b,c\r\n1,x,\r\n,-,\r\n2,-,1.5\r\n"),
+        ("head", HeadConfig(limit=2), "a,b\r\n1,x\r\n,\r\n"),
+    ]:
+        out = tmp_path / "out.csv"
+        run(operation, cfg, open_source(str(source)), str(out), engine=engine)
+        assert out.read_bytes().decode() == expected
+
+
+EVENTS = [
+    {"id": 1, "day": "2020-01-02", "event": {"at": "2020-05-06", "n": 2}, "tags": ["a"]},
+    {"id": 2, "day": "2021-03-04", "event": {"at": "2021-07-08", "n": 3}, "tags": []},
+]
+# The same records with what only the Python reader keeps: a missing key, a mixed column.
+IRREGULAR_EVENTS = [*EVENTS, {"id": "x", "extra": 1, "event": {"at": None}}]
+
+
+@pytest.mark.parametrize("engine", ["auto", "duckdb", "python"])
+@pytest.mark.parametrize("records", [EVENTS, IRREGULAR_EVENTS], ids=["regular", "irregular"])
+@pytest.mark.parametrize(
+    "where",
+    [
+        "year(day) = 2020",
+        "day < DATE '2021-01-01'",
+        "year(event.at) = 2020",
+        "event.n = 2",
+        "len(tags) > 0",
+        "tags[1] = 'a'",
+        "TRY_CAST(id AS BIGINT) < 2",
+    ],
+)
+def test_conditions_on_json(tmp_path, where, records, engine):
+    source = _write_json(tmp_path / "in.jsonl", records)
+    out = tmp_path / "out.jsonl"
+    cfg = WhereConfig(where=where, add=("y = year(day) + event.n",))
+    run("where", cfg, open_source(str(source)), str(out), engine=engine)
+    assert _read_output(out) == [{**EVENTS[0], "y": 2022}]
+
+
+@pytest.mark.parametrize("engine", ["auto", "python"])
+def test_conditions_see_fields_that_appear_late(tmp_path, engine):
+    records = [{"a": n} for n in range(LATE)] + [{"a": -1, "b": {"c": 5}}]
+    source = _write_json(tmp_path / "in.jsonl", records)
+    out = tmp_path / "out.jsonl"
+    cfg = WhereConfig(where="b.c = 5 OR a = 3")
+    run("where", cfg, open_source(str(source)), str(out), engine=engine)
+    assert _read_output(out) == [{"a": 3}, {"a": -1, "b": {"c": 5}}]
+
+
+def test_head_scans_only_the_records_it_reads(tmp_path, caplog):
+    # A later record that DuckDB cannot keep does not matter.
+    records = [{"a": n} for n in range(LATE)] + [{"b": 1}]
+    source = _write_json(tmp_path / "in.jsonl", records)
+    out = tmp_path / "out.jsonl"
+    with caplog.at_level("DEBUG", logger="undatum.ops.runner"):
+        run("head", HeadConfig(limit=3), open_source(str(source)), str(out))
+    assert any("head: DuckDB engine" in message for message in caplog.messages)
+    assert _read_output(out) == records[:3]

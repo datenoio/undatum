@@ -18,10 +18,12 @@ from ..common.errors import (
     find_similar_files,
 )
 from ..common.external_sort import DEFAULT_RUN_SIZE, external_merge_sort
+from ..common.json_columns import output_shape
+from ..common.late_fields import track_fields
 from ..common.path_utils import validate_file_path
 from ..common.s3_iterable import open_path as open_iterable
 from ..common.writer import emit_records
-from ..io import RowSource
+from ..io import RowSource, sink_format
 from ..ops import write_query
 from ..ops.base import quote
 from ..utils import get_option
@@ -102,6 +104,8 @@ class Sorter:
 
         # Initialize items for output handling
         items = []
+        # CSV columns keep the order of the input, as in DuckDB, not of the sorted records
+        fields: dict[str, None] = {}
 
         if detected_engine == "duckdb":
             try:
@@ -110,33 +114,34 @@ class Sorter:
                 conn = create_duckdb_connection(**duckdb_config)
 
                 # The shared reader: escaped path, CSV dialect, doubled quotes, codecs.
-                read_expr = RowSource(fromfile, options).duckdb_relation(conn)
-                if read_expr is None:
-                    raise ValueError("DuckDB cannot read this input")
+                shape = output_shape(sink_format(to_file, get_option(options, "format_out")))
+                read_expr = RowSource(fromfile, options).duckdb_relation(conn, shape=shape)
+                if read_expr is not None:
+                    # Build ORDER BY clause
+                    direction = "DESC" if descending else "ASC"
+                    order_by_parts = []
+                    for field in sort_fields:
+                        if field in numeric_set:
+                            # Cast to numeric for proper sorting
+                            order_by_parts.append(f"CAST({quote(field)} AS DOUBLE) {direction}")
+                        else:
+                            order_by_parts.append(f"{quote(field)} {direction}")
 
-                # Build ORDER BY clause
-                direction = "DESC" if descending else "ASC"
-                order_by_parts = []
-                for field in sort_fields:
-                    if field in numeric_set:
-                        # Cast to numeric for proper sorting
-                        order_by_parts.append(f"CAST({quote(field)} AS DOUBLE) {direction}")
-                    else:
-                        order_by_parts.append(f"{quote(field)} {direction}")
+                    order_by = ", ".join(order_by_parts)
+                    query = f"SELECT * FROM {read_expr} ORDER BY {order_by}"
 
-                order_by = ", ".join(order_by_parts)
-                query = f"SELECT * FROM {read_expr} ORDER BY {order_by}"
-
-                # DuckDB sorts out of core; results are written in batches (COPY for files).
-                try:
-                    write_query(conn, query, to_file)
-                finally:
-                    conn.close()
-                logger.info("sort: completed using DuckDB")
-                return
+                    # DuckDB sorts out of core; results are written in batches (COPY for files).
+                    try:
+                        write_query(conn, query, to_file)
+                    finally:
+                        conn.close()
+                    logger.info("sort: completed using DuckDB")
+                    return
+                conn.close()
+                logger.info("sort: DuckDB cannot keep every value of %s", fromfile)
             except Exception as e:
                 logger.warning(f"DuckDB sort failed, falling back to iterable: {e}")
-                detected_engine = "iterable"
+            detected_engine = "iterable"
 
         if detected_engine == "iterable":
             reverse = descending
@@ -150,7 +155,7 @@ class Sorter:
 
             iterable = open_iterable(fromfile, mode="r", iterableargs=iterableargs)
             try:
-                records = iter_command_rows(iterable, options)
+                records = track_fields(iter_command_rows(iterable, options), fields)
                 if low_memory:
                     logger.info(
                         "sort: using external merge sort (--low-memory, run_size=%s)", run_size
@@ -162,7 +167,7 @@ class Sorter:
                         run_size=run_size,
                         temp_dir=temp_dir,
                     )
-                    _write_sorted_stream(sorted_iter, to_file)
+                    _write_sorted_stream(sorted_iter, to_file, fields)
                     return
 
                 buffered = []
@@ -185,7 +190,7 @@ class Sorter:
                             run_size=run_size,
                             temp_dir=temp_dir,
                         )
-                        _write_sorted_stream(sorted_iter, to_file)
+                        _write_sorted_stream(sorted_iter, to_file, fields)
                         return
 
                 buffered.sort(key=key_fn, reverse=reverse)
@@ -194,11 +199,11 @@ class Sorter:
             finally:
                 iterable.close()
 
-        emit_records(items, to_file)
+        emit_records(items, to_file, columns=lambda: list(fields))
 
 
-def _write_sorted_stream(sorted_iter, to_file):
+def _write_sorted_stream(sorted_iter, to_file, fields):
     """Stream sorted records to output without materializing the full list."""
     records = (_normalize_for_json(item) for item in sorted_iter)
-    count = emit_records(records, to_file)
+    count = emit_records(records, to_file, columns=lambda: list(fields))
     logger.debug("sort: wrote %d records via external merge", count)

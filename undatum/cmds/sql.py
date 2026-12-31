@@ -1,6 +1,7 @@
 """Ad-hoc SQL queries over data files using DuckDB."""
 
 import logging
+import os
 import re
 import sys
 
@@ -12,6 +13,8 @@ from ..common.errors import (
     ValidationError,
     find_similar_files,
 )
+from ..common.format_names import format_from_name
+from ..common.json_columns import json_typed_expr
 from ..common.path_utils import validate_file_path
 from ..utils import normalize_for_json
 
@@ -174,8 +177,12 @@ class SqlExecutor:
             while unique in views:
                 unique = f"{name}_{i}"
                 i += 1
-            escaped = filepath.replace("'", "''")
-            conn.execute(f"CREATE VIEW \"{unique}\" AS SELECT * FROM '{escaped}'")
+            named = format_from_name(filepath)
+            if named and named[0] in ("json", "jsonl") and os.path.isfile(filepath):
+                relation = json_typed_expr(filepath)
+            else:
+                relation = "'" + filepath.replace("'", "''") + "'"
+            conn.execute(f'CREATE VIEW "{unique}" AS SELECT * FROM {relation}')
             views[unique] = filepath
         if len(files) == 1 and "data" not in views:
             conn.execute(f'CREATE VIEW "data" AS SELECT * FROM "{next(iter(views))}"')

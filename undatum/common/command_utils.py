@@ -434,11 +434,14 @@ def duckdb_read_expr(
     iterableargs: dict | None = None,
     *,
     all_varchar: bool = False,
+    rows: int | None = None,
 ) -> str:
     """Build a DuckDB read expression for CSV, JSON, or Parquet files.
 
     With ``all_varchar``, CSV is read by :func:`duckdb_csv_text_expr`, with the Python reader's
-    records: text, empty fields as empty strings.
+    records: text, empty fields as empty strings. JSON has the types DuckDB finds in the whole
+    file where its sample is not enough (:func:`~undatum.common.json_columns.json_typed_expr`),
+    unless the query reads only the first ``rows`` records (0: it only counts them).
 
     Raises:
         ValueError: For other formats, and for CSV text whose header DuckDB cannot read as
@@ -458,8 +461,9 @@ def duckdb_read_expr(
             raise ValueError(f"DuckDB cannot read the header of {filename} as the Python reader")
         return expr
     if source_type in ("json", "jsonl"):
-        escaped = filename.replace("'", "''")
-        return f"read_json_auto('{escaped}')"
+        from .json_columns import json_typed_expr
+
+        return json_typed_expr(filename, rows)
     if source_type == "parquet":
         escaped = filename.replace("'", "''")
         return f"read_parquet('{escaped}')"
