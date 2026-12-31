@@ -12,6 +12,7 @@ import uuid
 
 import orjson
 import pytest
+from iterable.helpers import jsonbackend
 from typer.testing import CliRunner
 
 from undatum import Dataset
@@ -104,7 +105,8 @@ def test_the_python_engine_keeps_orjson_by_choice(tmp_path, monkeypatch):
     assert not calls
     assert orjson_allowed()
     assert runner.invoke(app, [*args, "--engine", "python"]).exit_code == 0
-    assert calls
+    # iterabledata encodes with json itself when orjson is older than 3.11.7.
+    assert bool(calls) == (jsonbackend.backends()["encode"] == "orjson")
 
 
 @pytest.mark.parametrize(
