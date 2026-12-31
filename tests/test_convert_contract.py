@@ -191,9 +191,8 @@ def test_mixed_json_values_are_json_text_in_parquet(tmp_path):
     assert repr(values) == repr([row["a"] for row in JSON_INPUTS["mixed_types"]])
 
 
-@pytest.mark.parametrize("name", sorted(set(JSON_INPUTS) - {"late_field", "nested_date"}))
+@pytest.mark.parametrize("name", sorted(set(JSON_INPUTS) - {"nested_date"}))
 def test_json_becomes_the_same_csv(tmp_path, name):
-    # Not late_field: the Python engine takes the header from the first records and fails.
     source = _write_json_lines(tmp_path, name)
     expected = _convert(source, tmp_path / "python.csv", "python")
     for engine in ("auto", "duckdb"):

@@ -3,23 +3,29 @@
 iterabledata's writers for typed files take the columns from the first record (or the first
 batch) and drop, without an error, every field that appears later. Its Parquet and Arrow
 writers also convert later values to the first batch's types, which cuts ``2.5`` to ``2`` in
-a column that began with whole numbers.
+a column that began with whole numbers. Its CSV writer fails on a field the header lacks.
 
 :func:`keep_late_fields` wraps such a writer:
 
 - Parquet and Arrow/Feather files get every field, with a type that holds all its values
   (:class:`GrowingArrowWriter`);
+- CSV, TSV, PSV and SSV files get every field in the order in which the fields first appear
+  (:class:`GrowingCsvWriter`);
 - ORC, Avro and other formats with columns fixed at the start get the fields of the first
   batch, and a later new field is an error (:class:`FixedFieldsWriter`).
 """
 
 from __future__ import annotations
 
+import csv
+import itertools
 import logging
 import os
 import shutil
 import tempfile
+import threading
 from collections.abc import Callable, Iterator
+from contextlib import contextmanager
 from typing import Any
 
 from .errors import ConversionError
@@ -29,6 +35,8 @@ logger = logging.getLogger(__name__)
 
 # iterabledata format ids whose writers accept Arrow batches and fix the schema on the first.
 ARROW_FORMATS = ("parquet", "arrow")
+# ... and whose files begin with the field names (TSV writers report "csv").
+CSV_FORMATS = ("csv", "tsv", "psv", "ssv")
 # Formats that take their columns from the first record and drop other fields silently.
 FIRST_RECORD_FORMATS = (
     "orc",
@@ -45,12 +53,12 @@ PART_PREFIX = ".undatum-part-"
 READ_BACK_ROWS = 10_000
 
 
-def keep_late_fields(open_writer: Callable[[str], Any], target: str) -> Any:
+def keep_late_fields(open_writer: Callable[..., Any], target: str) -> Any:
     """Open a writer for ``target`` that never drops a field silently.
 
     Args:
         open_writer: Opens an iterabledata writer for a path. Called again for ``target``
-            when the schema of a Parquet or Arrow file grows.
+            when the columns of the file grow, for CSV with the header as second argument.
         target: Output path or URI.
 
     Returns:
@@ -61,6 +69,8 @@ def keep_late_fields(open_writer: Callable[[str], Any], target: str) -> Any:
     format_id = _format_id(writer)
     if format_id in ARROW_FORMATS:
         return GrowingArrowWriter(open_writer, target, writer, format_id)
+    if format_id in CSV_FORMATS:
+        return GrowingCsvWriter(open_writer, target, writer, format_id)
     if format_id in FIRST_RECORD_FORMATS:
         return FixedFieldsWriter(writer, format_id)
     return writer
@@ -121,52 +131,28 @@ class FixedFieldsWriter:
         self._writer.close()
 
 
-class GrowingArrowWriter:
-    """Write Parquet or Arrow files whose columns and types grow with the records.
+class _GrowingWriter:
+    """Base of the writers that write the output file again when its columns have grown.
 
-    While the batches fit the schema, they go straight to the output file. A batch with a new
-    field, or with a value the column's type cannot hold, starts another part with the merged
-    schema; :meth:`close` then writes the parts to the output one record batch at a time.
-    Records are written at most twice and memory stays bounded by a batch.
+    Records go straight to the output file while they fit its columns. Then that file becomes
+    the first part, later records go to further parts, and :meth:`close` joins the parts under
+    the columns of all of them. Records are written at most twice, and memory stays bounded by
+    a batch.
     """
 
-    # iterabledata's converter asks the writer for these before it uses batches.
-    supports_native_batch = True
-    supports_arrow_batches = True
-
-    def __init__(self, open_writer: Callable[[str], Any], target: str, writer: Any, format_id: str):
+    def __init__(self, open_writer: Callable[..., Any], target: str, writer: Any, format_id: str):
         self._open_writer = open_writer
         self._target = target
         self._format_id = format_id
         self._writer: Any = writer  # writes the output file, until a second part is needed
-        self._part: Any = None  # Arrow IPC writer of the current later part
+        self._part: Any = None  # the current later part, open for writing
         self._parts: list[str] = []
-        self._schema: Any = None
         self._failed = False
 
     @property
     def filename(self) -> str:
         """The output path."""
         return self._target
-
-    def write_bulk(self, records: list[dict[str, Any]]) -> None:
-        """Write a batch of records.
-
-        Raises:
-            ConversionError: If the values of a field have no common Arrow type.
-        """
-        if records:
-            self._write(self._infer(records))
-
-    def write_batch(self, records: list[dict[str, Any]]) -> None:
-        """Batch hook of iterabledata's converter."""
-        self.write_bulk(records)
-
-    def write_arrow_batch(self, batch: Any) -> None:
-        """Arrow hook of iterabledata's converter: a ``RecordBatch`` or ``Table``."""
-        import pyarrow as pa
-
-        self._write(batch if isinstance(batch, pa.Table) else pa.Table.from_batches([batch]))
 
     def close(self) -> None:
         """Finish the output file, joining the parts when there are several."""
@@ -192,6 +178,84 @@ class GrowingArrowWriter:
                     writer.close()
         finally:
             self._remove_parts()
+
+    def _join_parts(self) -> None:
+        """Write the records of all parts to the output file."""
+        raise NotImplementedError
+
+    def _read_back(self) -> None:
+        """Copy a remote output file into a local part."""
+        raise NotImplementedError
+
+    def _take_output(self) -> str | None:
+        """Make the output file the first part; its path, or ``None`` for a remote file."""
+        writer, self._writer = self._writer, None
+        writer.close()
+        logger.debug("%s: the columns grew; writing the output in parts", self._target)
+        if is_uri(self._target):
+            self._read_back()
+            return None
+        path = self._part_path(self._format_id)
+        self._parts.append(path)
+        codec = self._codec()
+        if codec is None:
+            os.replace(self._target, path)
+        else:
+            _decompress(codec, self._target, path)
+        return path
+
+    def _codec(self) -> Any:
+        """The codec class that compresses the output file as a whole (``.gz``, ...), if any."""
+        from iterable.helpers.detect import detect_file_type
+
+        return detect_file_type(self._target).get("codec")
+
+    def _part_path(self, extension: str) -> str:
+        directory = None if is_uri(self._target) else os.path.dirname(os.path.abspath(self._target))
+        fd, path = tempfile.mkstemp(prefix=PART_PREFIX, suffix=f".{extension}", dir=directory)
+        os.close(fd)
+        return path
+
+    def _remove_parts(self) -> None:
+        for path in self._parts:
+            if os.path.exists(path):
+                os.remove(path)
+        self._parts = []
+
+
+class GrowingArrowWriter(_GrowingWriter):
+    """Write Parquet or Arrow files whose columns and types grow with the records.
+
+    A batch with a new field, or with a value the column's type cannot hold, starts another
+    part with the merged schema.
+    """
+
+    # iterabledata's converter asks the writer for these before it uses batches.
+    supports_native_batch = True
+    supports_arrow_batches = True
+
+    def __init__(self, open_writer: Callable[..., Any], target: str, writer: Any, format_id: str):
+        super().__init__(open_writer, target, writer, format_id)
+        self._schema: Any = None
+
+    def write_bulk(self, records: list[dict[str, Any]]) -> None:
+        """Write a batch of records.
+
+        Raises:
+            ConversionError: If the values of a field have no common Arrow type.
+        """
+        if records:
+            self._write(self._infer(records))
+
+    def write_batch(self, records: list[dict[str, Any]]) -> None:
+        """Batch hook of iterabledata's converter."""
+        self.write_bulk(records)
+
+    def write_arrow_batch(self, batch: Any) -> None:
+        """Arrow hook of iterabledata's converter: a ``RecordBatch`` or ``Table``."""
+        import pyarrow as pa
+
+        self._write(batch if isinstance(batch, pa.Table) else pa.Table.from_batches([batch]))
 
     def _infer(self, records: list[dict[str, Any]]) -> Any:
         """``records`` as a table with a column for every field of the batch."""
@@ -246,33 +310,13 @@ class GrowingArrowWriter:
 
     def _finish_part(self) -> None:
         """Close the current part; the first one is the output file itself."""
-        if self._writer is None:
-            if self._part is not None:
-                part, self._part = self._part, None
-                part.close()
-            return
-        writer, self._writer = self._writer, None
-        writer.close()
-        logger.debug("%s: the schema grew; writing the output in parts", self._target)
-        if is_uri(self._target):
-            self._read_back()
-            return
-        path = self._part_path(self._format_id)
-        self._parts.append(path)
-        codec = self._codec()
-        if codec is None:
-            os.replace(self._target, path)
-        else:
-            _decompress(codec, self._target, path)
-
-    def _codec(self) -> Any:
-        """The codec class that compresses the output file as a whole (``.gz``, ...), if any."""
-        from iterable.helpers.detect import detect_file_type
-
-        return detect_file_type(self._target).get("codec")
+        if self._writer is not None:
+            self._take_output()
+        elif self._part is not None:
+            part, self._part = self._part, None
+            part.close()
 
     def _read_back(self) -> None:
-        """Copy a remote output file into a local part."""
         import pyarrow as pa
 
         from .s3_iterable import open_path
@@ -285,12 +329,6 @@ class GrowingArrowWriter:
         finally:
             part.close()
             reader.close()
-
-    def _part_path(self, extension: str) -> str:
-        directory = None if is_uri(self._target) else os.path.dirname(os.path.abspath(self._target))
-        fd, path = tempfile.mkstemp(prefix=PART_PREFIX, suffix=f".{extension}", dir=directory)
-        os.close(fd)
-        return path
 
     def _new_part(self) -> Any:
         """An Arrow IPC writer for the current schema."""
@@ -313,11 +351,123 @@ class GrowingArrowWriter:
         finally:
             writer.close()
 
-    def _remove_parts(self) -> None:
-        for path in self._parts:
-            if os.path.exists(path):
-                os.remove(path)
-        self._parts = []
+
+class GrowingCsvWriter(_GrowingWriter):
+    """Write CSV, TSV, PSV or SSV files whose header grows with the records.
+
+    The header holds the fields in the order in which they first appear, as DuckDB names the
+    columns of JSON, and earlier records have empty cells for later fields. All records from the
+    first late field on go to one further part, whose rows have as many cells as there were
+    fields when they were written.
+    """
+
+    def __init__(self, open_writer: Callable[..., Any], target: str, writer: Any, format_id: str):
+        super().__init__(open_writer, target, writer, format_id)
+        # A writer opened without a header takes it from the first record it gets.
+        self._has_header = writer.keys is not None
+        self._fields: dict[str, None] = dict.fromkeys(writer.keys or ())
+        self._encoding = writer.encoding
+        self._dialect: dict[str, Any] = {
+            "delimiter": writer.delimiter,
+            "quotechar": writer.quotechar,
+            "escapechar": getattr(writer, "escapechar", None),
+            "doublequote": getattr(writer, "doublequote", True),
+        }
+        self._first_part: str | None = None
+        self._rows: Any = None  # csv.writer of the later part
+
+    def write_bulk(self, records: list[dict[str, Any]]) -> None:
+        """Write a batch of records."""
+        if not records:
+            return
+        try:
+            new = set().union(*records) - self._fields.keys()
+            if new:
+                if self._has_header and self._writer is not None:
+                    self._first_part = self._take_output()
+                self._fields.update(dict.fromkeys(n for n in _all_fields(records) if n in new))
+            if self._writer is None:
+                self._write_rows(records)
+                return
+            if not self._has_header:
+                records = [{**self._fields, **records[0]}, *records[1:]]
+                self._has_header = True
+            self._writer.write_bulk(records)
+        except BaseException:
+            self._failed = True
+            raise
+
+    def _write_rows(self, records: list[dict[str, Any]]) -> None:
+        """Add ``records`` to the later part."""
+        if self._rows is None:
+            path = self._part_path("rows")
+            self._parts.append(path)
+            self._part = open(path, "w", encoding="utf8", newline="")
+            self._rows = csv.writer(self._part)
+        fields = tuple(self._fields)
+        self._rows.writerows([record.get(name) for name in fields] for record in records)
+
+    def _read_back(self) -> None:
+        from .s3_iterable import open_path
+
+        dialect = {k: self._dialect[k] for k in ("delimiter", "quotechar")}
+        iterableargs = {**dialect, "encoding": self._encoding, "format": self._format_id}
+        reader = open_path(self._target, mode="r", iterableargs=iterableargs)
+        try:
+            with _long_cells():
+                while records := reader.read_bulk(READ_BACK_ROWS):
+                    self._write_rows(records)
+        finally:
+            reader.close()
+
+    def _join_parts(self) -> None:
+        if self._part is not None:
+            part, self._part = self._part, None
+            part.close()
+        fields = list(self._fields)
+        writer = self._open_writer(self._target, fields)
+        try:
+            with _long_cells():
+                for path in self._parts:
+                    for rows in self._part_rows(path):
+                        writer.write_bulk(
+                            [dict(itertools.zip_longest(fields, row, fillvalue="")) for row in rows]
+                        )
+                    os.remove(path)
+        finally:
+            writer.close()
+
+    def _part_rows(self, path: str) -> Iterator[list[list[str]]]:
+        """The rows of a part, in batches."""
+        first = path == self._first_part
+        with open(path, encoding=self._encoding if first else "utf8", newline="") as handle:
+            rows = csv.reader(handle, **(self._dialect if first else {}))
+            if first:
+                next(rows, None)  # the header
+            while batch := list(itertools.islice(rows, READ_BACK_ROWS)):
+                yield batch
+
+
+_MAX_CELL = 2**31 - 1  # a C long on every platform
+_cell_limit_lock = threading.Lock()
+_cell_limits: list[int] = []  # the limits to restore, one per active _long_cells()
+
+
+@contextmanager
+def _long_cells() -> Iterator[None]:
+    """Let ``csv`` read cells of any length; it stops at 131,072 characters otherwise.
+
+    The limit belongs to the whole process, so it is restored after the last concurrent user.
+    """
+    with _cell_limit_lock:
+        _cell_limits.append(csv.field_size_limit(_MAX_CELL))
+    try:
+        yield
+    finally:
+        with _cell_limit_lock:
+            limit = _cell_limits.pop()
+            if not _cell_limits:
+                csv.field_size_limit(limit)
 
 
 def _decompress(codec: Any, source: str, target: str) -> None:

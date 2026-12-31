@@ -72,6 +72,9 @@ All record output goes through `undatum/common/writer.py`:
 
 - `emit_records(records, output)` writes to a file (`write_records` → `RecordSink`) or to
   stdout (`StdoutSink`).
+- Writers are opened through `keep_late_fields()` (`undatum/common/late_fields.py`): CSV, TSV,
+  Parquet and Arrow files get the fields that only later records have, and formats with fixed
+  columns fail on them instead of dropping them. `convert` uses it for iterabledata's converter.
 - Files are written to a temporary sibling and renamed on success; formats iterabledata
   cannot write fail before anything is created.
 - On stdout the format is `--format-out`, else the input's text format (CSV, TSV, JSON,

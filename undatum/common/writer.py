@@ -244,7 +244,8 @@ class RecordSink:
     """Streaming, atomic record writer for one output file.
 
     The writer opens lazily on the first batch, so flat formats can take their header
-    from the first records when ``fieldnames`` is not given. Use it as a context
+    from the first records when ``fieldnames`` is not given. CSV and TSV files get a column
+    for every later field too (see :mod:`undatum.common.late_fields`). Use it as a context
     manager: the file is published on normal exit and discarded on an exception.
 
     Example:
@@ -283,6 +284,13 @@ class RecordSink:
         args.update({k: v for k, v in self.iterableargs.items() if v is not None})
         return args
 
+    def _open(self, path: str, keys: list[str] | None = None) -> Any:
+        """Open an iterabledata writer for ``path``, with the header ``keys`` when given."""
+        args = self._args()
+        if keys:
+            args["keys"] = keys
+        return _open_writer(path, self.format_id, args)
+
     def write_batch(self, records: list[dict[str, Any]]) -> None:
         """Write a batch of records."""
         from ..utils import normalize_for_json
@@ -292,9 +300,7 @@ class RecordSink:
         if self._writer is None:
             if self.fieldnames is None and _is_flat_only(self.format_id):
                 self.fieldnames = collect_fieldnames(records)
-            self._writer = keep_late_fields(
-                lambda path: _open_writer(path, self.format_id, self._args()), self._target
-            )
+            self._writer = keep_late_fields(self._open, self._target)
         self._writer.write_bulk([normalize_for_json(record) for record in records])
         self.count += len(records)
 
@@ -307,7 +313,7 @@ class RecordSink:
             self._stage.commit()
             return
         if self._writer is None:
-            self._writer = _open_writer(self._target, self.format_id, self._args())
+            self._writer = self._open(self._target)
         self._writer.close()
         self._writer = None
         if self._stage:
@@ -358,7 +364,8 @@ def write_records(
         path: Output file path or cloud URI.
         records: Records to write (a list or any iterable).
         fieldnames: Column order for flat formats. When omitted, a list input uses the
-            union of its keys and a streaming input uses the first batch's keys.
+            union of its keys and a streaming input uses the first batch's keys. CSV and TSV
+            files get the fields of later records as further columns.
         format_out: Explicit output format id.
         iterableargs: Extra writer options passed to iterabledata.
         batch_size: Number of records per ``write_bulk`` call.

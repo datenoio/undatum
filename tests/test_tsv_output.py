@@ -80,7 +80,7 @@ def test_old_output_file_is_not_sniffed(source, tmp_path):
     out.write_text("a;b\n1;2\n", encoding="utf8")
     args = ["convert", str(source), str(out), "--engine", "python"]
     assert runner.invoke(app, args).exit_code == 0
-    assert out.read_text(encoding="utf8").splitlines()[0] == "city,id,name"
+    assert out.read_text(encoding="utf8").splitlines()[0] == "id,name,city"
 
 
 def test_compression_level_applies(tmp_path):

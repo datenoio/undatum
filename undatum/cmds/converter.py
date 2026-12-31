@@ -3,8 +3,11 @@
 import functools
 import logging
 import os
+import threading
 import time
 from collections import defaultdict
+from collections.abc import Callable, Iterator
+from contextlib import contextmanager
 from dataclasses import dataclass, field
 from typing import Any
 
@@ -28,6 +31,7 @@ from ..common.errors import (
     find_similar_files,
 )
 from ..common.format_names import FAST_CODECS, FAST_FORMATS, FAST_WRITABLE
+from ..common.late_fields import CSV_FORMATS, keep_late_fields
 from ..common.parallel import parallel_process_chunks
 from ..common.parallel_workers import transform_convert_chunk
 from ..common.path_utils import validate_file_path
@@ -243,12 +247,48 @@ def express_analyze_jsonl(filename, itemlimit=100):
     return {"isflat": isflat, "keys": keys}
 
 
+def _with_header(iterableargs: dict, keys: list[str] | None) -> dict:
+    """Writer options with the header ``keys``; without a header the writer finds it."""
+    options = {**iterableargs, "keys": keys or iterableargs.get("keys")}
+    return options if options["keys"] else {k: v for k, v in options.items() if k != "keys"}
+
+
 def _is_flat_output(tofile, options: dict) -> bool:
     """Whether the output format holds only flat records (CSV, TSV, ...)."""
     from iterable.helpers.detect import is_flat
 
     fmt = Converter._resolve_output_format(tofile, options)
     return bool(fmt) and is_flat(filetype=fmt)
+
+
+# Outputs that hold more than the records of one conversion, or more than one file: databases
+# (convert adds a table to an existing one), table directories and Shapefiles.
+_CONTAINER_FORMATS = frozenset(
+    "db sqlite ddb duckdb ducklake delta iceberg hudi lance paimon zarr gpkg geopackage "
+    "shp shapefile".split()
+)
+
+
+@contextmanager
+def _staged_output(tofile, options: dict, *, atomic: bool = False) -> Iterator[str]:
+    """The path to write ``tofile`` to: a temporary sibling, renamed when the block succeeds.
+
+    A failed conversion leaves no file, and an older output file stays as it was. Remote
+    outputs and :data:`_CONTAINER_FORMATS` are written in place; ``atomic`` (``--atomic``)
+    stages the latter too.
+    """
+    from ..common.path_utils import is_uri
+    from ..common.writer import AtomicFileTarget
+
+    target = str(tofile)
+    container = Converter._resolve_output_format(target, options) in _CONTAINER_FORMATS
+    if is_uri(target) or (container and not atomic):
+        yield target
+        return
+    with AtomicFileTarget(target) as stage:
+        yield stage.target
+        if os.path.lexists(stage.target):
+            stage.commit()
 
 
 def _raise_write_errors(result, tofile) -> None:
@@ -263,7 +303,7 @@ def _raise_write_errors(result, tofile) -> None:
         else ""
     )
     raise ConversionError(
-        f"Converting to {tofile} failed: {lost}{errors[0]}. The output file is incomplete.",
+        f"Converting to {tofile} failed: {lost}{str(errors[0]).rstrip('.')}.",
         context={"output": str(tofile), "errors": len(errors)},
     )
 
@@ -553,6 +593,10 @@ class Converter:
         scan_limit = options.get("scan_limit")
         if scan_limit is None:
             scan_limit = limit if limit is not None else DEFAULT_HEADERS_DETECT_LIMIT
+        if tofile is not None and self._resolve_output_format(tofile, options) in CSV_FORMATS:
+            # The writer finds the columns as it goes, in the order of the input (see
+            # late_fields); a scan would sort them and miss the fields of later records.
+            scan_limit = 0
         batch_size = options.get("batch_size", self.batch_size)
         if options.get("low_memory") and (
             options.get("batch_size") is None or batch_size == self.batch_size == DEFAULT_BATCH_SIZE
@@ -630,7 +674,8 @@ class Converter:
         return _native_bulk_pair(in_fmt, out_fmt)
 
     @staticmethod
-    def _with_undatum_io():
+    @contextmanager
+    def _with_undatum_io(options: dict) -> Iterator[Callable[[Callable], Callable]]:
         """Open the files of iterable.convert as the other commands do.
 
         Spreadsheets are read with fastexcel, and outputs keep the fields that only later
@@ -638,37 +683,47 @@ class Converter:
 
         CSV dialect options and writer codec options go to ``convert`` itself
         (``iterableargs``, ``toiterableargs``, ``tocodecargs``; iterabledata 1.1).
+
+        Yields:
+            A wrapper for ``convert`` functions that publishes the output file only when all
+            records were written (see :func:`_staged_output`). iterabledata's bulk conversion
+            uses it for each file.
         """
-        from contextlib import contextmanager
+        import iterable.convert.core as convert_core
 
-        @contextmanager
-        def _ctx():
-            import iterable.convert.core as convert_core
+        from ..common.s3_iterable import _open_spreadsheet
 
-            from ..common.late_fields import keep_late_fields
-            from ..common.s3_iterable import _open_spreadsheet
+        open_file, convert_file = convert_core.open_iterable, convert_core.convert
+        stage = threading.local()  # bulk conversion runs convert() in several threads
 
-            original = convert_core.open_iterable
+        def open_iterable(*args, **kwargs):
+            if kwargs.get("mode") == "w":
+                iterableargs = dict(kwargs.pop("iterableargs", None) or {})
 
-            def wrapped(*args, **kwargs):
-                if kwargs.get("mode") == "w":
-                    options = kwargs.pop("iterableargs", None) or {}
-                    return keep_late_fields(
-                        lambda path: original(
-                            path, *args[1:], iterableargs=dict(options), **kwargs
-                        ),
-                        args[0],
+                def open_writer(path, keys=None):
+                    return open_file(
+                        path, *args[1:], iterableargs=_with_header(iterableargs, keys), **kwargs
                     )
-                spreadsheet = _open_spreadsheet(args, kwargs)
-                return spreadsheet if spreadsheet is not None else original(*args, **kwargs)
 
-            convert_core.open_iterable = wrapped
-            try:
-                yield
-            finally:
-                convert_core.open_iterable = original
+                return keep_late_fields(open_writer, getattr(stage, "path", None) or args[0])
+            spreadsheet = _open_spreadsheet(args, kwargs)
+            return spreadsheet if spreadsheet is not None else open_file(*args, **kwargs)
 
-        return _ctx()
+        def staged(convert):
+            def run(fromfile, tofile, *, atomic=False, **kwargs):
+                with _staged_output(tofile, options, atomic=atomic) as stage.path:
+                    result = convert(fromfile, tofile, **kwargs)
+                    _raise_write_errors(result, tofile)
+                return result
+
+            return run
+
+        convert_core.open_iterable = open_iterable
+        convert_core.convert = staged(convert_file)
+        try:
+            yield staged
+        finally:
+            convert_core.open_iterable, convert_core.convert = open_file, convert_file
 
     def _try_duckdb_convert(self, fromfile, tofile, options: dict):
         """Convert with one DuckDB ``COPY`` when DuckDB reads the input and writes the output.
@@ -834,9 +889,16 @@ class Converter:
             and not convert_kwargs.get("use_native_batch")
         ):
             try:
-                result = self._convert_python_parallel(
-                    fromfile, tofile, convert_kwargs, int(threads), options, codecargs=codecargs
-                )
+                with _staged_output(tofile, options, atomic=convert_kwargs["atomic"]) as target:
+                    result = self._convert_python_parallel(
+                        fromfile,
+                        tofile,
+                        convert_kwargs,
+                        int(threads),
+                        options,
+                        codecargs=codecargs,
+                        target=target,
+                    )
                 if options.get("summary", True):
                     logger.info(format_conversion_summary(result))
                 return result
@@ -849,9 +911,10 @@ class Converter:
         from iterable.convert import convert as iterable_convert
 
         try:
-            with self._with_undatum_io():
-                result = iterable_convert(fromfile, tofile, tocodecargs=codecargs, **convert_kwargs)
-            _raise_write_errors(result, tofile)
+            with self._with_undatum_io(options) as staged:
+                result = staged(iterable_convert)(
+                    fromfile, tofile, tocodecargs=codecargs, **convert_kwargs
+                )
         except (FileNotFoundError, PermissionError, FormatError, ConversionError):
             raise
         except Exception as e:
@@ -887,19 +950,18 @@ class Converter:
         threads: int,
         options: dict,
         codecargs: dict | None = None,
+        target: str | None = None,
     ):
         """Convert via process-pool chunk transforms with ordered writes.
 
         Reads and writes stay on the main process; CPU-bound flatten/pad work
-        runs in worker processes. Record order is preserved.
+        runs in worker processes. Record order is preserved. ``target`` is the path to write
+        instead of ``tofile`` (see :func:`_staged_output`).
         """
-        import os
-
         from iterable.helpers.detect import is_flat
         from iterable.helpers.utils import dict_generator, make_flat
         from iterable.types import ConversionResult
 
-        from ..common.late_fields import keep_late_fields
         from ..common.s3_iterable import open_path as open_iterable
 
         start = time.time()
@@ -909,7 +971,6 @@ class Converter:
         batch_size = int(convert_kwargs.get("batch_size") or self.batch_size)
         is_flatten = bool(convert_kwargs.get("is_flatten"))
         show_progress = bool(convert_kwargs.get("show_progress", True))
-        atomic = bool(convert_kwargs.get("atomic", False))
         silent = bool(convert_kwargs.get("silent", False))
 
         # Smaller in-flight window under low-memory mode.
@@ -923,16 +984,6 @@ class Converter:
                 fromfile, mode="r", engine=source_engine, iterableargs=iterableargs
             )
 
-        actual_tofile = tofile
-        temp_file: str | None = None
-        if atomic:
-            temp_file = os.path.join(
-                os.path.dirname(tofile) or ".", os.path.basename(tofile) + ".tmp"
-            )
-            if os.path.exists(temp_file):
-                os.remove(temp_file)
-            actual_tofile = temp_file
-
         it_in = reopen_source()
         it_out = None
         rows_in = 0
@@ -940,7 +991,7 @@ class Converter:
         try:
             keys: list[str] = []
             is_flat_output = is_flat(tofile)
-            if is_flat_output:
+            if is_flat_output and scan_limit != 0:
                 key_set: set[str] = set()
                 n = 0
                 for item in it_in:
@@ -959,19 +1010,15 @@ class Converter:
                     it_in.close()
                     it_in = reopen_source()
 
-            out_args: dict[str, Any] = dict(toiterableargs)
-            if is_flat_output:
-                out_args = {"keys": keys, **out_args}
-            if actual_tofile != tofile and "format" not in out_args:
-                out_ext = tofile.lower().rsplit(".", 1)[-1] if "." in tofile else ""
-                if out_ext:
-                    out_args["format"] = out_ext
-
+            out_args: dict[str, Any] = {"keys": keys, **toiterableargs}
             it_out = keep_late_fields(
-                lambda path: open_iterable(
-                    path, mode="w", iterableargs=dict(out_args), codecargs=codecargs
+                lambda path, header=None: open_iterable(
+                    path,
+                    mode="w",
+                    iterableargs=_with_header(out_args, header),
+                    codecargs=codecargs,
                 ),
-                actual_tofile,
+                target or tofile,
             )
 
             records = wrap_iterable(
@@ -1003,24 +1050,16 @@ class Converter:
             # Closing can still write (and fail), so it comes before the output is published.
             writer, it_out = it_out, None
             writer.close()
-            if atomic and temp_file:
-                os.replace(temp_file, tofile)
-                temp_file = None
         finally:
             if it_out is not None:
                 try:
-                    it_out.close()
+                    getattr(it_out, "discard", it_out.close)()
                 except Exception:  # noqa: BLE001
                     pass
             try:
                 it_in.close()
             except Exception:  # noqa: BLE001
                 pass
-            if temp_file and os.path.exists(temp_file):
-                try:
-                    os.remove(temp_file)
-                except OSError:
-                    pass
 
         logger.info(
             "convert: completed via parallel Python path (%d workers, %d rows)",
@@ -1082,7 +1121,7 @@ class Converter:
 
         logger.info("Bulk mode: converting %s -> %s (target: .%s)", source, dest, target_ext)
         pattern = options.get("filename_pattern") or None
-        with self._with_undatum_io():
+        with self._with_undatum_io(options):
             result = iterable_bulk_convert(
                 source,
                 dest,
@@ -1100,8 +1139,6 @@ class Converter:
                 f"{failed[0].source_file}: {failed[0].error}",
                 context={"failed": [item.source_file for item in failed]},
             )
-        for file_result in result.file_results:
-            _raise_write_errors(file_result.result, file_result.dest_file)
         if options.get("summary", True):
             logger.info(format_bulk_conversion_summary(result))
         return result
