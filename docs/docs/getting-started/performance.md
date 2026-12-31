@@ -38,7 +38,7 @@ Python engine; `--sheet`, `--table` and `--start-page` of a spreadsheet are appl
 | Commands | With `--engine auto` | ORC, Arrow/Feather, spreadsheets |
 |----------|----------------------|--------------------|
 | `rename`, `fill`, `replace`, `search`, `head`, `slice`, `select`, `--where`, `--add` | one DuckDB query for every step, with the records of the Python engine (contract tests) | DuckDB |
-| `convert` | one `COPY` for CSV and Parquet output, and for JSON Lines when the text equals the Python writer's | DuckDB |
+| `convert` | one `COPY` for CSV, Parquet, JSON Lines and JSON output when it writes what the Python engine writes | DuckDB |
 | `sort`, `uniq`, `frequency` | DuckDB | DuckDB |
 | `count` | DuckDB | the row count stored in the file (also DBF) |
 | `stats`, `schema`, `analyze`, `join`, `sample` | DuckDB | Python reader |
@@ -78,6 +78,12 @@ Details:
   space after `:` and `,`). Inputs with timestamps, intervals, decimals, 32-bit floats, UUIDs or
   binary values (and, for CSV output, booleans or nested values) are converted by the Python
   engine, whose text differs for them.
+- `convert` writes numbers, text, dates and times in JSON Lines and JSON as the Python engine
+  does; in a JSON array DuckDB puts every record on its own line. NaN and infinities become
+  `null`. Columns with times, mixed values, or nested timestamps, decimals or binary values, and
+  files with a control character such as `ESC` or a double below 1e-4 or from 1e16 on, are
+  converted by the Python engine, also with `--engine duckdb` (1M rows: 2.3-5.1 s, against 0.8 s
+  with `COPY`).
 - Row commands, `sort`, `sample` and `join` write CSV, JSON Lines and Parquet files with one
   `COPY` when its values are the Python writer's; JSON Lines are byte for byte the same (1M rows:
   `rename` 1.2 s instead of 2.6 s). Timestamps, times, decimals, 32-bit floats, UUIDs, binary
