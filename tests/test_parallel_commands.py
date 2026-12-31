@@ -6,7 +6,6 @@ import json
 from pathlib import Path
 from unittest.mock import patch
 
-import orjson
 import pytest
 
 from undatum.cmds.selector import Selector, get_iterable_fields_freq
@@ -129,7 +128,7 @@ class TestParallelStats:
         path = tmp_path / "rows.jsonl"
         with path.open("wb") as fh:
             for i in range(20):
-                fh.write(orjson.dumps({"id": i, "group": i % 3}) + b"\n")
+                fh.write(json.dumps({"id": i, "group": i % 3}).encode() + b"\n")
         seq = self._profile(path)
         par = self._profile(path, threads=3)
         assert seq["count"] == par["count"] == 20

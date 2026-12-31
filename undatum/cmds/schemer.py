@@ -11,13 +11,13 @@ import tempfile
 import zipfile
 from typing import IO
 
-import orjson
 import xxhash
 import yaml
 from pydantic import BaseModel
 from pyzstd import ZstdFile
 
 from ..ai import get_ai_service, get_description, get_fields_info
+from ..common import json_text
 from ..common.command_utils import (
     duckdb_can_decode,
     duckdb_read_expr,
@@ -602,7 +602,7 @@ def _write_schema_output(table, options, output_stream):
         try:
             converted_schema = _convert_to_format(table, schema_format.lower())
             # All format outputs are JSON-serializable
-            json_output = orjson.dumps(converted_schema, option=orjson.OPT_INDENT_2).decode("utf8")
+            json_output = json_text.dumps_pretty(converted_schema)
             output_stream.write(json_output)
             output_stream.write("\n")
             return
@@ -979,10 +979,10 @@ class Schemer:
         )
         if options["output"]:
             with open(options["output"], "w", encoding="utf8") as f:
-                f.write(orjson.dumps(scheme, option=orjson.OPT_INDENT_2).decode("utf8"))
+                f.write(json_text.dumps_pretty(scheme))
         if not options["zipfile"]:
             infile.close()
         if options["zipfile"]:
             z.close()
         else:
-            print(str(orjson.dumps(scheme, option=orjson.OPT_INDENT_2).decode("utf8")))
+            print(json_text.dumps_pretty(scheme))

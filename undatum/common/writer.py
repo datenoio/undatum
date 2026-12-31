@@ -13,8 +13,7 @@ import itertools
 import logging
 import os
 import tempfile
-from collections.abc import Callable, Iterable, Iterator
-from contextlib import contextmanager
+from collections.abc import Callable, Iterable
 from typing import Any
 
 from .errors import FormatError
@@ -626,6 +625,8 @@ def csv_copy_query(
 
     DuckDB writes an empty string to CSV as ``""`` (and NULL as an empty field); the Python csv
     writer writes both as an empty field. For CSV and TSV, text columns become NULL when empty.
+    Only a record with a single field differs: the csv writer writes it as ``""`` when it is
+    empty, because readers skip an empty line. A single column therefore becomes text without NULL.
 
     Args:
         conn: DuckDB connection.
@@ -638,14 +639,15 @@ def csv_copy_query(
     if types is None:
         described = conn.execute(f"DESCRIBE {query}").fetchall()
         types = {str(row[0]): str(row[1]).upper() for row in described}
+    from .field_types import quote
+
+    if len(types) == 1:
+        column = quote(next(iter(types)))
+        return f"SELECT COALESCE(CAST({column} AS VARCHAR), '') AS {column} FROM ({query})"
     text = [name for name, kind in types.items() if kind == "VARCHAR"]
     if not text:
         return query
-    from .command_utils import quote_sql_identifier
-
-    replaced = ", ".join(
-        f"NULLIF({quote_sql_identifier(name)}, '') AS {quote_sql_identifier(name)}" for name in text
-    )
+    replaced = ", ".join(f"NULLIF({quote(name)}, '') AS {quote(name)}" for name in text)
     return f"SELECT * REPLACE ({replaced}) FROM ({query})"
 
 
@@ -656,9 +658,9 @@ _JSON_SAFE_TYPES = frozenset(
 )
 # Values whose JSON text differs: DuckDB escapes these control characters with upper-case hex
 # digits (\u001B), writes doubles below 1e-4 and from 1e16 on in another notation than the
-# Python writer (whose notation depends on orjson), NaN and infinities by name, and infinite
-# dates as such. The patterns find them in the text of nested values; one that matches other
-# text only costs a second pass.
+# Python writer (1.5e-7 for 1.5e-07), NaN and infinities by name, and infinite dates as such.
+# The patterns find them in the text of nested values; one that matches other text only costs
+# a second pass.
 _JSON_CONTROL_PATTERN = r"[\x0B\x0E\x0F\x1A-\x1F]"
 _JSON_NESTED_PATTERNS = {"DOUBLE": "nan|inf|e[+-]?[0-9]", "DATE": "infinity"}
 #: Message of the DuckDB error that stops a :func:`json_lines_copy_query` at such a value.
@@ -735,27 +737,6 @@ def json_lines_copy_query(conn: Any, query: str, *, from_json: bool = False) -> 
             return None
         columns.append(quoted if value == quoted else f"{value} AS {quoted}")
     return f"SELECT {', '.join(columns)} FROM ({query})"
-
-
-@contextmanager
-def stdlib_json_encoder() -> Iterator[None]:
-    """Writers iterabledata opens in this block encode JSON with Python's ``json`` module.
-
-    orjson's ``dumps()`` has memory errors that a crafted record can reach and no fixed release
-    (see ``SECURITY.md``). The text is the same except for doubles below 1e-4 (``1e-05`` where
-    orjson writes ``0.00001``). A writer takes its encoder when it is opened, so the block need
-    not cover the writing.
-    """
-    from iterable.helpers import jsonbackend
-
-    if jsonbackend.backends()["encode"] != "orjson":
-        yield
-        return
-    jsonbackend.configure("stdlib")
-    try:
-        yield
-    finally:
-        jsonbackend.configure("auto")  # orjson was selected, which only "auto" does
 
 
 def duckdb_copy_options(path: str) -> str | None:

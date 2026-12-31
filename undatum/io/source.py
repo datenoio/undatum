@@ -104,13 +104,6 @@ class RowSource:
 
         return self.format_id in EXCEL_FORMATS and self._detected()[1] in (None, "raw")
 
-    def holds_json_object(self) -> bool:
-        """Whether this is a local JSON file with one object, whose contents DuckDB does not
-        read as the Python reader does (:func:`~undatum.common.json_layout.json_layout`)."""
-        if self.format_id != "json" or self._python_only():
-            return False
-        return json_layout(self.path) == "object"
-
     def _duckdb_format(self) -> str | None:
         """``csv``, ``json``, ``jsonl`` or ``parquet`` when DuckDB's own readers can read this."""
         from ..constants import DUCKABLE_CODECS, DUCKABLE_FILE_TYPES
@@ -121,7 +114,7 @@ class RowSource:
         fmt = self.format_id or detected_format
         if fmt not in (*DUCKABLE_FILE_TYPES, "tsv") or (codec or "raw") not in DUCKABLE_CODECS:
             return None
-        if self.holds_json_object():
+        if fmt == "json" and json_layout(self.path) == "object":
             return None  # DuckDB does not look for the records inside the object
         return "csv" if fmt == "tsv" else fmt
 
