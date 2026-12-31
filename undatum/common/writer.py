@@ -13,7 +13,8 @@ import itertools
 import logging
 import os
 import tempfile
-from collections.abc import Callable, Iterable
+from collections.abc import Callable, Iterable, Iterator
+from contextlib import contextmanager
 from typing import Any
 
 from .errors import FormatError
@@ -577,8 +578,9 @@ _COPY_TEXT_UNSAFE_TYPES = (
     "BLOB",
 )
 # ... in CSV also booleans (Python writes True/False), nested values and times (DuckDB
-# shortens fractional seconds: "10:30:00.5" for "10:30:00.500000"). In JSON both write times
-# as ISO text (iterabledata writers before 1.1 wrote null).
+# shortens fractional seconds: "10:30:00.5" for "10:30:00.500000"). JSON has the same
+# difference for times, and others that depend on the values or are nested, so JSON output
+# needs json_lines_copy_query() as well.
 _COPY_CSV_UNSAFE_TYPES = ("BOOLEAN", "STRUCT", "MAP", "UNION", "JSON", "TIME")
 # ... and in Parquet the types DuckDB stores differently: intervals (Python: durations), UUIDs
 # (Python: strings) and times with a zone (DuckDB: UTC).
@@ -592,7 +594,8 @@ def duckdb_copy_keeps_values(
 ) -> bool:
     """Whether a DuckDB ``COPY`` of columns of ``types`` writes what the Python writer writes.
 
-    Text outputs must have the same text, Parquet the same values when read back.
+    Text outputs must have the same text, Parquet the same values when read back. For JSON and
+    JSON Lines this is only a first check; :func:`json_lines_copy_query` decides.
 
     Args:
         types: DuckDB column types of the result.
@@ -658,7 +661,9 @@ _JSON_SAFE_TYPES = frozenset(
 # text only costs a second pass.
 _JSON_CONTROL_PATTERN = r"[\x0B\x0E\x0F\x1A-\x1F]"
 _JSON_NESTED_PATTERNS = {"DOUBLE": "nan|inf|e[+-]?[0-9]", "DATE": "infinity"}
-_JSON_STOP = "error('value needs the Python writer')"
+#: Message of the DuckDB error that stops a :func:`json_lines_copy_query` at such a value.
+JSON_LINES_STOP = "value needs the Python writer"
+_JSON_STOP = f"error('{JSON_LINES_STOP}')"
 
 
 def _json_leaf_types(kind: Any) -> set[str]:
@@ -696,15 +701,19 @@ def _json_lines_value(column: str, kind: Any) -> str | None:
     )
 
 
-def json_lines_copy_query(conn: Any, query: str) -> str | None:
+def json_lines_copy_query(conn: Any, query: str, *, from_json: bool = False) -> str | None:
     """``query`` for a DuckDB ``COPY`` to JSON Lines with exactly the Python writer's text.
 
-    The returned query stops with a DuckDB error at the first value ``COPY`` would write as
-    other text (rare control characters, very small and very large doubles, infinite dates).
+    The returned query stops with a DuckDB error (:data:`JSON_LINES_STOP`) at the first value
+    ``COPY`` would write as other text (rare control characters, very small and very large
+    doubles, infinite dates). The records of a JSON array (``COPY ... (ARRAY true)``) have the
+    same text; only the space between them differs.
 
     Args:
         conn: DuckDB connection.
         query: SELECT query whose rows are written.
+        from_json: Decline dates, also nested ones: DuckDB read them from JSON strings that the
+            Python reader keeps as they are ("31-12-2020").
 
     Returns:
         The checked query, or ``None`` when a column type (timestamps, decimals, ...) or name
@@ -718,12 +727,35 @@ def json_lines_copy_query(conn: Any, query: str) -> str | None:
         return None
     columns = []
     for name, kind in zip(names, relation.types, strict=True):
+        if from_json and "DATE" in _json_leaf_types(kind):
+            return None
         quoted = '"' + name.replace('"', '""') + '"'
         value = _json_lines_value(quoted, kind)
         if value is None:
             return None
         columns.append(quoted if value == quoted else f"{value} AS {quoted}")
     return f"SELECT {', '.join(columns)} FROM ({query})"
+
+
+@contextmanager
+def stdlib_json_encoder() -> Iterator[None]:
+    """Writers iterabledata opens in this block encode JSON with Python's ``json`` module.
+
+    orjson's ``dumps()`` has memory errors that a crafted record can reach and no fixed release
+    (see ``SECURITY.md``). The text is the same except for doubles below 1e-4 (``1e-05`` where
+    orjson writes ``0.00001``). A writer takes its encoder when it is opened, so the block need
+    not cover the writing.
+    """
+    from iterable.helpers import jsonbackend
+
+    if jsonbackend.backends()["encode"] != "orjson":
+        yield
+        return
+    jsonbackend.configure("stdlib")
+    try:
+        yield
+    finally:
+        jsonbackend.configure("auto")  # orjson was selected, which only "auto" does
 
 
 def duckdb_copy_options(path: str) -> str | None:
