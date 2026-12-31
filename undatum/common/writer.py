@@ -625,6 +625,8 @@ def csv_copy_query(
 
     DuckDB writes an empty string to CSV as ``""`` (and NULL as an empty field); the Python csv
     writer writes both as an empty field. For CSV and TSV, text columns become NULL when empty.
+    Only a record with a single field differs: the csv writer writes it as ``""`` when it is
+    empty, because readers skip an empty line. A single column therefore becomes text without NULL.
 
     Args:
         conn: DuckDB connection.
@@ -637,14 +639,15 @@ def csv_copy_query(
     if types is None:
         described = conn.execute(f"DESCRIBE {query}").fetchall()
         types = {str(row[0]): str(row[1]).upper() for row in described}
+    from .field_types import quote
+
+    if len(types) == 1:
+        column = quote(next(iter(types)))
+        return f"SELECT COALESCE(CAST({column} AS VARCHAR), '') AS {column} FROM ({query})"
     text = [name for name, kind in types.items() if kind == "VARCHAR"]
     if not text:
         return query
-    from .command_utils import quote_sql_identifier
-
-    replaced = ", ".join(
-        f"NULLIF({quote_sql_identifier(name)}, '') AS {quote_sql_identifier(name)}" for name in text
-    )
+    replaced = ", ".join(f"NULLIF({quote(name)}, '') AS {quote(name)}" for name in text)
     return f"SELECT * REPLACE ({replaced}) FROM ({query})"
 
 

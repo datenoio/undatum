@@ -11,11 +11,17 @@ from ...common.command_utils import (
     nested_keep_parents,
     nested_max_depth,
 )
-from ...common.field_types import infer_json_types, infer_value_types
+from ...common.field_types import (
+    infer_json_types,
+    infer_value_types,
+    merge_kinds,
+    parquet_types,
+)
 from ...common.parallel import parallel_process_chunks
 from ...common.parallel_workers import (
     accumulate_stats,
     merge_stats_partials,
+    new_field_stats,
     stats_accumulate_chunk,
 )
 from ...common.progress import progress
@@ -23,7 +29,7 @@ from ...common.s3_iterable import open_iterable_with_s3
 from ...constants import DEFAULT_DICT_SHARE
 from ...io import RowSource
 from ...utils import get_option
-from .engine import JSON_FORMATS, stats_type_names
+from .engine import JSON_LIKE_FORMATS, TYPED_FORMATS, stats_type_names
 
 logger = logging.getLogger(__name__)
 
@@ -49,6 +55,13 @@ class IterableStatsMixin:
             keep_parents=keep_parents,
             max_depth=nested_max_depth(options),
         )
+        format_id = RowSource(fromfile, options).format_id
+        typed_values = format_id in TYPED_FORMATS or getattr(iterable, "typed_values", False)
+        # The schema of a Parquet file also has the fields and types no value shows
+        schema_types: dict[str, str] = {}
+        schema = getattr(getattr(iterable, "reader", None), "schema_arrow", None)
+        if format_id == "parquet" and schema is not None and not flatten_nested:
+            schema_types = parquet_types(schema)
         dictshare = get_option(options, "dictshare")
 
         if dictshare and dictshare.isdigit():
@@ -119,9 +132,14 @@ class IterableStatsMixin:
             iterable.close()
             iterable_context.__exit__(None, None, None)
         #        print count
-        for k, v in fielddata.items():  # Use dict.items() directly, no list() conversion
-            fielddata[k]["share_uniq"] = (v["n_uniq"] * 100.0) / v["total"]
-            fielddata[k]["avglen"] = v["totallen"] / v["total"]
+        if schema_types:  # all fields in the order of the schema, as DuckDB lists them
+            paths = list(dict.fromkeys([*schema_types, *fielddata]))
+            fielddata = {k: fielddata.get(k) or new_field_stats(k) for k in paths}
+            fieldtypes = {k: fieldtypes.get(k) or {"key": k, "types": {}} for k in paths}
+        for v in fielddata.values():
+            if v["total"]:
+                v["share_uniq"] = (v["n_uniq"] * 100.0) / v["total"]
+                v["avglen"] = v["totallen"] / v["total"]
         profile["count"] = count
         profile["num_fields"] = len(fielddata)
 
@@ -139,11 +157,15 @@ class IterableStatsMixin:
             else:
                 ftype = types_keys[0]
             finfields[fd["key"]] = ftype
-        # Final types by the shared rules, from each field's values and counts
+        # Final types by the shared rules: typed inputs keep the types of their values, others
+        # get them from each field's values and counts
         codes: set[str] = set()
         values = {k: v["uniq"] for k, v in fielddata.items()}
-        if RowSource(fromfile, options).format_id in JSON_FORMATS:
-            types = infer_json_types(values, {k: v["kinds"] for k, v in fielddata.items()})
+        kinds = {k: v["kinds"] for k, v in fielddata.items()}
+        if typed_values:
+            types = {k: schema_types.get(k) or merge_kinds(found) for k, found in kinds.items()}
+        elif format_id in JSON_LIKE_FORMATS:
+            types = infer_json_types(values, kinds)
         else:
             types = infer_value_types(values, codes=codes)
         finfields.update(stats_type_names(types, codes))
