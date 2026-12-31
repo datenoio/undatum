@@ -40,7 +40,7 @@ undatum formats list --capabilities --json
 |--------|------|-------|-----------|-------|
 | CSV / TSV | yes | yes | yes | Delimiter auto-detected (comma, semicolon, tab, pipe), also inside `.gz`/`.zst`/`.bz2`/`.xz`/`.zip` |
 | JSON Lines / NDJSON | yes | yes | yes | Preferred for nested records |
-| JSON (array/object) | yes | yes | limited | Prefer JSONL for large files |
+| JSON (array/object) | yes | yes | limited | Prefer JSONL for large files; [which records are read](#json-files) |
 | Parquet | yes | yes | batched | Requires `pyarrow` (default dependency); codec profiles `fast`/`balanced`/`max` |
 | Arrow / Feather | yes | yes | batched | Native batch convert path in iterabledata 1.0.17+ |
 | Excel XLSX / XLS | yes | limited | sheet-based | `--table` / `--sheet` for a named sheet; `--start-page` for a 0-based index; read with typed values (see below) |
@@ -132,6 +132,24 @@ undatum supports **140+ formats** through iterabledata (exact catalog depends on
 | **Excel** | `.xls`, `.xlsx`, `.xlsm`, `.xlsb`, `.ods` | Named sheet via `--table` / `--sheet`; `--start-page` for a 0-based index; `--start-line` skips rows before the header |
 | **BSON** | `.bson` | Binary JSON (MongoDB) |
 | **DuckDB / SQLite** | `.ddb`, `.duckdb`, `.sqlite`, `.db` | Table name defaults from output filename when omitted |
+
+### JSON files
+
+What a `.json` file holds decides its records, the same for every command and engine:
+
+| Content | Records |
+|---------|---------|
+| Array: `[{"a": 1}, {"a": 2}]` | The items of the array |
+| Object with a list of objects: `{"total": 2, "items": [{"a": 1}, {"a": 2}]}` | The items of that list (the longest one when there are several); the other fields are not read |
+| Any other object: `{"name": "x", "tags": ["a"]}` | The object, as one record |
+| JSON Lines: one object per line | The lines, as in a `.jsonl` file |
+
+A file with one object is read by the Python engine, whole into memory. To query the fields next
+to the list, name the file in the SQL text, where DuckDB reads it as one record:
+
+```bash
+undatum sql "SELECT total, len(items) AS items FROM 'response.json'" response.json
+```
 
 ### Structured, geospatial, scientific, and lakehouse
 

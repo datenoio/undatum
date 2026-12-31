@@ -67,6 +67,11 @@ surfaces that share the same command implementations.
    sample and loses later values that do not fit. Queries that need DuckDB's own types (`sql`,
    `stats`, `schema`, `analyze`, the Data API) read with `json_typed_expr()`; the ones that
    report types without reading every record pass `check_text=True`.
+6. `.json` files that are no array: `json_layout()` (`undatum/common/json_layout.py`) tells one
+   object (`{"items": [...]}`) from JSON Lines. DuckDB would give an object as one record, so
+   `duckdb_from()`, `duckdb_relation()` and `detect_engine()` leave it to the Python reader,
+   which finds the list of records; queries only DuckDB can run (`sql`, `schema`, the Data API)
+   use a copy of those records. JSON Lines are opened with the JSON Lines reader.
 
 ## Write path
 

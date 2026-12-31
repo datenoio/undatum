@@ -220,6 +220,50 @@ def test_json_dates_are_written_by_duckdb(tmp_path, caplog, output):
     assert any("written by DuckDB" in message for message in caplog.messages)
 
 
+# ``.json`` files that are no array: DuckDB alone would give an object as one record, and only
+# DuckDB reads JSON Lines.
+ITEMS = [{"id": 1, "name": "a"}, {"id": 2, "name": "b"}]
+JSON_FILES = {
+    "object": json.dumps({"total": 2, "items": ITEMS}),
+    "indented_object": json.dumps({"total": 2, "items": ITEMS}, indent=2),
+    "lines": "".join(json.dumps(row) + "\n" for row in ITEMS),
+}
+
+
+@pytest.mark.parametrize("output", ["jsonl", "json", "csv", "parquet"])
+@pytest.mark.parametrize("engine", ["auto", "duckdb", "python"])
+@pytest.mark.parametrize("name", sorted(JSON_FILES))
+def test_json_files_give_the_records_inside(tmp_path, name, engine, output):
+    source = tmp_path / "in.json"
+    source.write_text(JSON_FILES[name], encoding="utf8")
+    expected = [{**row, "id": str(row["id"])} for row in ITEMS] if output == "csv" else ITEMS
+    assert _convert(source, tmp_path / f"out.{output}", engine) == expected
+
+
+@pytest.mark.parametrize("engine", ["auto", "duckdb", "python"])
+@pytest.mark.parametrize("name", sorted(JSON_FILES))
+def test_json_files_are_partitioned_by_the_records_inside(tmp_path, name, engine):
+    source = tmp_path / "in.json"
+    source.write_text(JSON_FILES[name], encoding="utf8")
+    target = tmp_path / "parts"
+    args = ["convert", str(source), str(target), "--partition-by", "id", "--format-out", "jsonl"]
+    result = runner.invoke(app, [*args, "--engine", engine])
+    assert result.exit_code == 0, result.output
+    written = [row for path in sorted(target.rglob("*.jsonl")) for row in _read_output(path)]
+    assert written == [{"name": "a"}, {"name": "b"}]
+
+
+def test_bulk_convert_of_json_files(tmp_path):
+    (tmp_path / "in").mkdir()
+    for name, text in JSON_FILES.items():
+        (tmp_path / "in" / f"{name}.json").write_text(text, encoding="utf8")
+    args = ["convert", str(tmp_path / "in"), str(tmp_path / "out"), "--recursive"]
+    result = runner.invoke(app, [*args, "--to-ext", "jsonl"])
+    assert result.exit_code == 0, result.output
+    for name in JSON_FILES:
+        assert _read_output(tmp_path / "out" / f"{name}.jsonl") == ITEMS, name
+
+
 # Values COPY writes as other JSON text than the Python engine, or as no JSON at all (NaN).
 JSON_TEXT_VALUES = {
     "nan": ("'nan'::DOUBLE", "null"),

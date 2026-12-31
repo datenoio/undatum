@@ -5,6 +5,7 @@ from typing import Any
 
 from ..constants import DUCKABLE_CODECS, DUCKABLE_FILE_TYPES
 from .command_utils import duckdb_csv_encoding
+from .json_layout import json_layout
 
 logger = logging.getLogger(__name__)
 
@@ -64,7 +65,8 @@ def detect_engine(
             DuckDB cannot decode as UTF-8 uses the Python engine
 
     Returns:
-        Selected engine: 'duckdb' or 'iterable' (Python engine)
+        Selected engine: 'duckdb' or 'iterable' (Python engine, also for ``duckdb`` when a
+        ``.json`` file holds one object, whose records only that engine finds)
     """
     engine = validate_engine(engine)
 
@@ -85,6 +87,10 @@ def detect_engine(
                     compression = ftype["codec"].id()
 
     logger.debug("File filetype %s and compression %s", filetype, compression)
+
+    if engine != "python" and filetype == "json" and json_layout(fromfile) == "object":
+        logger.info("%s holds one JSON object; using the Python engine", fromfile)
+        return "iterable"
 
     if engine == "auto":
         if filetype in DUCKABLE_FILE_TYPES and compression in DUCKABLE_CODECS:

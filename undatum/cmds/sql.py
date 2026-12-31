@@ -15,6 +15,7 @@ from ..common.errors import (
 )
 from ..common.format_names import format_from_name
 from ..common.json_columns import json_typed_expr
+from ..common.json_layout import create_json_table, holds_json_object
 from ..common.path_utils import validate_file_path
 from ..utils import normalize_for_json
 
@@ -165,6 +166,9 @@ class SqlExecutor:
     def _register_views(conn, files: list) -> dict:
         """Register each input file as a DuckDB view.
 
+        A ``.json`` file that holds one object becomes a table with the records the other
+        commands find in it.
+
         Returns:
             Mapping of view name to file path.
         """
@@ -177,13 +181,16 @@ class SqlExecutor:
             while unique in views:
                 unique = f"{name}_{i}"
                 i += 1
+            views[unique] = filepath
+            if holds_json_object(filepath):
+                create_json_table(conn, unique, filepath)
+                continue
             named = format_from_name(filepath)
             if named and named[0] in ("json", "jsonl") and os.path.isfile(filepath):
                 relation = json_typed_expr(filepath)
             else:
                 relation = "'" + filepath.replace("'", "''") + "'"
             conn.execute(f'CREATE VIEW "{unique}" AS SELECT * FROM {relation}')
-            views[unique] = filepath
         if len(files) == 1 and "data" not in views:
             conn.execute(f'CREATE VIEW "data" AS SELECT * FROM "{next(iter(views))}"')
         return views

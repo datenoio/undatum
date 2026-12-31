@@ -318,17 +318,6 @@ def json_relation(
     return f"read_json({_literal(path)}, columns={{{spec}}}, records=true)"
 
 
-def is_json_array(conn: Any, path: str) -> bool:
-    """Whether a ``.json`` file is one array of records, which both readers read alike."""
-    import duckdb
-
-    try:
-        conn.execute(f"SELECT 1 FROM read_json_objects({_literal(path)}, format='array') LIMIT 1")
-        return True
-    except duckdb.Error:
-        return False
-
-
 def json_typed_expr(
     path: str,
     rows: int | None = None,

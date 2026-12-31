@@ -210,6 +210,8 @@ def make_fixtures(target: pathlib.Path) -> None:
         _write_jsonl(target / f"{name}.jsonl", nested)
     _write_jsonl(target / "logs.jsonl", rows)
     (target / "data.json").write_text(json.dumps(rows, indent=1), encoding="utf8")
+    response = {"total": len(rows), "items": rows}
+    (target / "response.json").write_text(json.dumps(response), encoding="utf8")
     (target / "quoted.csv").write_text("id,name\n1,'Smith, J'\n2,'Doe'\n", encoding="utf8")
     (target / "data.xml").write_text(
         "<items>"

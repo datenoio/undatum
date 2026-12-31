@@ -27,6 +27,7 @@ from ..common.duckdb_config import duckdb_connection, one_thread
 from ..common.engine_selector import detect_file_type, validate_engine
 from ..common.errors import UndatumError, cli_guidance, exit_code_for
 from ..common.format_names import format_from_name
+from ..common.json_layout import json_layout, json_lines_copy
 from ..common.progress import progress
 from ..common.schema_utils import duckdb_decompose, duckdb_to_json_schema_type
 from ..common.scheme import generate_scheme_from_file
@@ -266,6 +267,13 @@ def build_schema(
                     filetype = fileext
                 if compression is None:
                     compression = "raw"
+
+        if filetype == "json" and json_layout(filename) == "object":
+            options = {**options, "format_in": None, "filetype": None}  # not of the copy
+            with json_lines_copy(filename) as copy:
+                found = build_schema(copy, objects_limit, engine, "jsonl", "raw", options)
+            found.id = table.id
+            return found
 
         has_table = bool(options.get("table") or options.get("sheet") or options.get("start_page"))
         if filetype in ANALYZER_SCHEMA_FORMATS and not has_table and not flatten_nested:

@@ -677,8 +677,9 @@ class Converter:
     def _with_undatum_io(options: dict) -> Iterator[Callable[[Callable], Callable]]:
         """Open the files of iterable.convert as the other commands do.
 
-        Spreadsheets are read with fastexcel, and outputs keep the fields that only later
-        records have (see :mod:`undatum.common.late_fields`).
+        Spreadsheets are read with fastexcel, JSON Lines in ``.json`` files line by line, and
+        outputs keep the fields that only later records have (see
+        :mod:`undatum.common.late_fields`).
 
         CSV dialect options and writer codec options go to ``convert`` itself
         (``iterableargs``, ``toiterableargs``, ``tocodecargs``; iterabledata 1.1).
@@ -690,6 +691,7 @@ class Converter:
         """
         import iterable.convert.core as convert_core
 
+        from ..common.json_layout import json_lines_arguments
         from ..common.s3_iterable import _open_spreadsheet
 
         open_file, convert_file = convert_core.open_iterable, convert_core.convert
@@ -706,7 +708,9 @@ class Converter:
 
                 return keep_late_fields(open_writer, getattr(stage, "path", None) or args[0])
             spreadsheet = _open_spreadsheet(args, kwargs)
-            return spreadsheet if spreadsheet is not None else open_file(*args, **kwargs)
+            if spreadsheet is not None:
+                return spreadsheet
+            return open_file(*args, **json_lines_arguments(args, kwargs))
 
         def staged(convert):
             def run(fromfile, tofile, *, atomic=False, **kwargs):
