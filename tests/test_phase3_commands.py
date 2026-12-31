@@ -14,6 +14,7 @@ from undatum.cmds.joiner import Joiner
 from undatum.cmds.slicer import Slicer
 from undatum.cmds.sniffer import Sniffer
 from undatum.cmds.transposer import Transposer
+from undatum.io import open_source
 
 # Contents of the sample_csv_file / sample_jsonl_file fixtures (tests/conftest.py).
 SAMPLE_CSV = "id,name,age\n1,Alice,30\n2,Bob,25\n3,Charlie,35\n"
@@ -63,6 +64,9 @@ def _read_result(path):
             repr(sorted((key, value) for key, value in record.items() if value is not None))
             for record in records
         )
+    if path.suffix == ".parquet":
+        relation = duckdb.sql(f"SELECT * FROM read_parquet('{path}')")
+        return relation.columns, sorted(relation.fetchall(), key=repr)
     with open(path, newline="") as handle:
         header, *rows = csv.reader(handle)
     return header, sorted(tuple(row) for row in rows)
@@ -121,7 +125,7 @@ class TestJoiner:
         assert len(output.read_text().splitlines()) == expected + 1
 
     @pytest.mark.parametrize("join_type", ["inner", "left", "right", "full"])
-    @pytest.mark.parametrize("out_fmt", ["csv", "jsonl"])
+    @pytest.mark.parametrize("out_fmt", ["csv", "jsonl", "parquet"])
     @pytest.mark.parametrize("fmt", ["csv", "jsonl", "parquet"])
     @pytest.mark.parametrize(
         ("on", "left", "right"),
@@ -209,6 +213,68 @@ class TestJoiner:
             {"id": 1, "v": "a", "v_2": None},
             {"id": 2, "v": "b", "v_2": "c"},
         ]
+
+    @pytest.mark.parametrize("engine", ["duckdb", "python"])
+    def test_left_join_to_parquet_when_first_record_has_no_match(self, tmp_path, engine):
+        """Both engines write the columns in one order, also when the first record has no match."""
+        left, right = _join_inputs(
+            tmp_path,
+            "jsonl",
+            "(VALUES ('ann', 30), ('bob', 25)) t(name, age)",
+            "(VALUES ('bob', 26, 'Oslo')) t(name, age, city)",
+        )
+        output = tmp_path / "out.parquet"
+        options = {"output": str(output), "on": "name", "type": "left", "engine": engine}
+        Joiner().join(left, right, options)
+        assert _read_result(output) == (
+            ["name", "age", "city", "age_2"],
+            [("ann", 30, None, None), ("bob", 25, "Oslo", 26)],
+        )
+
+    @pytest.mark.parametrize("engine", ["duckdb", "python"])
+    def test_left_join_to_parquet_when_first_match_is_late(self, tmp_path, engine):
+        """Columns that are null in the whole first batch keep the type of the right file."""
+        left, right = _join_inputs(
+            tmp_path,
+            "jsonl",
+            "(SELECT i AS id, 'a' AS v FROM range(10500) r(i))",
+            "(VALUES (10400, 'b', 1.5::DOUBLE, [1, 2])) t(id, v, score, tags)",
+        )
+        output = tmp_path / "out.parquet"
+        options = {"output": str(output), "on": "id", "type": "left", "engine": engine}
+        Joiner().join(left, right, options)
+        result = duckdb.sql(f"SELECT * FROM read_parquet('{output}')")
+        assert result.columns == ["id", "v", "score", "tags", "v_2"]
+        assert result.filter("score IS NOT NULL").fetchall() == [(10400, "a", 1.5, [1, 2], "b")]
+        assert result.count("*").fetchall() == [(10500,)]
+
+    @pytest.mark.parametrize("fmt", ["feather", "sqlite", "orc"])
+    def test_python_join_keeps_all_fields_in_fixed_columns(self, tmp_path, fmt):
+        """Writers that fix their columns with the first batch do not stop at a late match."""
+        left, right = _join_inputs(
+            tmp_path,
+            "jsonl",
+            "(SELECT 'n' || i AS id FROM range(10500) r(i))",
+            "(VALUES ('n10400', 'x')) t(id, r)",
+        )
+        output = tmp_path / f"out.{fmt}"
+        options = {"output": str(output), "on": "id", "type": "left", "engine": "python"}
+        Joiner().join(left, right, options)
+        records = [dict(record) for record in open_source(str(output), {})]
+        assert len(records) == 10500
+        assert records[0] == {"id": "n0", "r": None}
+        assert records[10400] == {"id": "n10400", "r": "x"}
+
+    def test_python_join_leaves_out_absent_fields_in_json_lines(self, tmp_path):
+        """JSON Lines records keep only the fields they have."""
+        left, right = _join_inputs(
+            tmp_path, "jsonl", "(VALUES (1), (2)) t(id)", "(VALUES (2, 'x')) t(id, r)"
+        )
+        output = tmp_path / "out.jsonl"
+        options = {"output": str(output), "on": "id", "type": "left", "engine": "python"}
+        Joiner().join(left, right, options)
+        records = [json.loads(line) for line in output.read_text().splitlines()]
+        assert records == [{"id": 1}, {"id": 2, "r": "x"}]
 
     @pytest.mark.parametrize("engine", ["duckdb", "python"])
     def test_join_names_that_differ_by_case(self, tmp_path, engine):

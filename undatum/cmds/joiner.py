@@ -130,6 +130,34 @@ def _join_query(conn, left_expr, right_expr, join_type, key_fields):
     return f"SELECT {selected} FROM {left_expr} t1 {join_type} JOIN {right_expr} t2 ON {matched}"
 
 
+def _with_all_fields(rows, fieldnames):
+    """Records with every field of the join; None where a record has no value."""
+    empty = dict.fromkeys(fieldnames)
+    for row in rows:
+        yield {**empty, **row}
+
+
+def _write_joined(rows, output, fieldnames):
+    """Write joined records; formats with fixed columns get every field of the join.
+
+    A joined record has only the fields of its files. Columns taken from the records would be
+    in another order than the DuckDB engine writes, without a ``<field>_2`` that no record has,
+    and SQLite or ORC output would stop at a field that first appears after the first batch.
+    JSON Lines and other record formats leave out the fields a record does not have.
+    """
+    from ..common.stdio import format_out_override
+    from ..common.writer import _is_flat_only, resolve_output_format
+    from ..io.sink import stdout_format
+
+    fixed_columns = ("parquet", "orc", "arrow")
+    format_id = (
+        resolve_output_format(output, format_out_override.get()) if output else stdout_format()
+    )
+    if format_id in fixed_columns or _is_flat_only(format_id):
+        rows = _with_all_fields(rows, fieldnames)
+    return write_rows(rows, output, fieldnames=fieldnames)
+
+
 class Joiner:
     """Joiner command handler - relational joins."""
 
@@ -283,10 +311,10 @@ class Joiner:
                         yield from items2
 
         to_file = get_option(options, "output")
-        count = write_rows(
+        count = _write_joined(
             joined(),
             to_file,
-            fieldnames=_join_fieldnames(file1, file2, key_field_list, options),
+            _join_fieldnames(file1, file2, key_field_list, options),
         )
         logger.debug(
             "join: %s join completed, %d rows from file1, %d indexed from file2, %d joined rows",
