@@ -1,4 +1,4 @@
-"""Formats recognised from a file name alone, without importing iterabledata (about 1 s)."""
+"""Formats recognised from a file name or header, without importing iterabledata (about 1 s)."""
 
 from __future__ import annotations
 
@@ -32,3 +32,15 @@ def format_from_name(path: str) -> tuple[str, str | None] | None:
     if fmt is None:
         return None
     return fmt, codec
+
+
+def is_duckdb_header(head: bytes) -> bool:
+    """Whether ``head`` (at least 20 bytes) is the start of a DuckDB database file.
+
+    A DuckDB file starts with an 8-byte checksum, which can equal the marker of any
+    compression format, so check this before looking for those markers. ``DUCK`` and the
+    storage version, a small 64-bit number, follow. Compressed files can hold ``DUCK`` at
+    the same place, but not the zero bytes of the version, except in data a user can choose
+    (a zstd skippable frame) or by a rare coincidence (a 7z header checksum).
+    """
+    return len(head) >= 20 and head[8:12] == b"DUCK" and head[14:20] == bytes(6)
