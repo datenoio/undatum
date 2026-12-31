@@ -9,6 +9,7 @@ import duckdb
 from ...common.command_utils import (
     duckdb_csv_text_expr,
     duckdb_read_csv_expr,
+    duckdb_read_expr,
     get_iterable_options,
     resolve_csv_delimiter,
 )
@@ -204,9 +205,9 @@ class DuckDBStatsMixin:
             # As text with the header the Python reader takes, when DuckDB can name its columns
             text = duckdb_csv_text_expr(fromfile, {"delimiter": delimiter}, filetype=filetype)
             return text or duckdb_read_csv_expr(fromfile, delimiter)
-        escaped = fromfile.replace("'", "''")
         if filetype in ["json", "jsonl"]:
-            return f"read_json('{escaped}')"
+            return duckdb_read_expr(fromfile, filetype)
+        escaped = fromfile.replace("'", "''")
         return f"'{escaped}'"
 
     @staticmethod

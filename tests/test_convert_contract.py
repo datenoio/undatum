@@ -134,6 +134,92 @@ def test_times_survive_conversion_to_json_lines(tmp_path, engine):
     assert _convert(source, tmp_path / "out.jsonl", engine) == [{"at": "10:00:00.123456"}]
 
 
+# JSON Lines whose values DuckDB's own type detection changes or drops (it samples 20,480
+# records); test_ops_contract.py has more of them.
+LATE = 29_000
+JSON_INPUTS = {
+    "late_values_after_nulls": [{"a": 1, "b": None}] * LATE + [{"a": 1, "b": 7}],
+    "late_decimal": [{"a": 1}] * LATE + [{"a": 2.5}],
+    "late_field": [{"a": 1}] * LATE + [{"a": 1, "b": 3}],
+    "dates_times_uuids": [
+        {
+            "date": "31-12-2020",
+            "time": "10:30",
+            "epoch": "epoch",
+            "at": "2020-01-01 10:00:00",
+            "id": "A0EEBC99-9C0B-4EF8-BB6D-6BB9BD380A11",
+        }
+    ],
+    "nested_date": [{"a": {"day": "31-12-2020"}, "b": ["10:30"]}],
+    "whole_numbers_among_decimals": [{"a": 1}, {"a": 2.5}],
+    "mixed_types": [{"a": 1}, {"a": "x"}, {"a": None}, {"a": {"k": 1.0}}],
+    "missing_keys": [{"a": 1, "b": 2}, {"a": 2}, {"b": None}],
+}
+
+
+def _write_json_lines(directory, name):
+    path = directory / f"{name}.jsonl"
+    lines = [json.dumps(row) for row in JSON_INPUTS[name]]
+    path.write_text("\n".join(lines) + "\n", encoding="utf8")
+    return path
+
+
+@pytest.mark.parametrize("output", ["jsonl", "json", "jsonl.zst"])
+@pytest.mark.parametrize("engine", ["auto", "duckdb", "python"])
+@pytest.mark.parametrize("name", sorted(JSON_INPUTS))
+def test_json_values_survive_conversion(tmp_path, name, engine, output):
+    source = _write_json_lines(tmp_path, name)
+    records = _convert(source, tmp_path / f"out.{output}", engine)
+    assert repr(records) == repr(JSON_INPUTS[name])  # tells 1 from 1.0
+
+
+@pytest.mark.parametrize("engine", ["auto", "duckdb"])
+def test_json_becomes_parquet_without_loss(tmp_path, engine):
+    rows = {name: JSON_INPUTS[name] for name in JSON_INPUTS if name != "mixed_types"}
+    for name, expected in rows.items():
+        source = _write_json_lines(tmp_path, name)
+        fields = dict.fromkeys(field for row in expected for field in row)
+        records = _convert(source, tmp_path / f"{name}.parquet", engine)
+        # Parquet has one type per column: 1 == 1.0, and a missing key is null.
+        assert records == [{field: row.get(field) for field in fields} for row in expected], name
+
+
+def test_mixed_json_values_are_json_text_in_parquet(tmp_path):
+    source = _write_json_lines(tmp_path, "mixed_types")
+    records = _convert(source, tmp_path / "out.parquet", "auto")
+    values = [None if row["a"] is None else json.loads(row["a"]) for row in records]
+    assert repr(values) == repr([row["a"] for row in JSON_INPUTS["mixed_types"]])
+
+
+@pytest.mark.parametrize("name", sorted(set(JSON_INPUTS) - {"nested_date"}))
+def test_json_becomes_the_same_csv(tmp_path, name):
+    source = _write_json_lines(tmp_path, name)
+    expected = _convert(source, tmp_path / "python.csv", "python")
+    for engine in ("auto", "duckdb"):
+        assert _convert(source, tmp_path / f"{engine}.csv", engine) == expected
+
+
+@pytest.mark.parametrize("engine", ["auto", "python"])
+def test_partitions_keep_json_values(tmp_path, engine):
+    source = tmp_path / "in.jsonl"
+    rows = [{"k": "a", "day": "31-12-2020"}, {"k": "b", "day": "01-01-2021", "n": 1}]
+    source.write_text("".join(json.dumps(row) + "\n" for row in rows), encoding="utf8")
+    target = tmp_path / "parts"
+    args = ["convert", str(source), str(target), "--partition-by", "k", "--format-out", "jsonl"]
+    result = runner.invoke(app, [*args, "--engine", engine])
+    assert result.exit_code == 0, result.output
+    written = [row for path in sorted(target.rglob("*.jsonl")) for row in _read_output(path)]
+    assert written == [{"day": "31-12-2020"}, {"day": "01-01-2021", "n": 1}]
+
+
+@pytest.mark.parametrize("output", ["jsonl", "parquet", "csv"])
+def test_json_dates_are_written_by_duckdb(tmp_path, caplog, output):
+    source = _write_json_lines(tmp_path, "dates_times_uuids")
+    with caplog.at_level("INFO", logger="undatum.cmds.converter"):
+        _convert(source, tmp_path / f"out.{output}", "auto")
+    assert any("written by DuckDB" in message for message in caplog.messages)
+
+
 # Values COPY writes as other JSON text than the Python engine, or as no JSON at all (NaN).
 JSON_TEXT_VALUES = {
     "nan": ("'nan'::DOUBLE", "null"),
@@ -241,8 +327,9 @@ def test_small_doubles_have_the_python_engines_value(tmp_path, engine):
         ['{"v":[[1],[2]],"s":1}', '{"v":[[3]],"s":"x"}'],
         ['{"v":[[1],[2]],"s":"\\u001b"}'],
         ['{"v":[[1],[2]],"s":{"at":"10:30"}}'],
+        ['{"v":[[1],[2]],"s":1}', '{"v":[[3]]}'],
     ],
-    ids=["mixed_types", "control_character", "nested_time"],
+    ids=["mixed_types", "control_character", "nested_time", "missing_keys"],
 )
 def test_files_duckdb_leaves_to_python(tmp_path, caplog, lines, output, extra):
     from iterable.helpers import jsonbackend

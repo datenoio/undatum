@@ -59,6 +59,14 @@ surfaces that share the same command implementations.
    when possible), and `--on-error raise|skip|warn` with `--error-log`.
 4. Engine: `detect_engine()` picks DuckDB for formats it reads natively and the Python
    (iterabledata) engine otherwise; `--engine` overrides it.
+5. JSON and JSON Lines in DuckDB: `RowSource.duckdb_relation()` calls `json_relation()`
+   (`undatum/common/json_columns.py`), which scans the file and names column types that keep
+   every value, or returns `None` when the records need the Python engine. `shape` says what
+   the output can hold: `records` (JSON-like), `table` (CSV) or `typed` (Parquet, filters,
+   counts). Do not call `read_json_auto` directly for record output: it takes types from a
+   sample and loses later values that do not fit. Queries that need DuckDB's own types (`sql`,
+   `stats`, `schema`, `analyze`, the Data API) read with `json_typed_expr()`; the ones that
+   report types without reading every record pass `check_text=True`.
 
 ## Write path
 
@@ -66,6 +74,9 @@ All record output goes through `undatum/common/writer.py`:
 
 - `emit_records(records, output)` writes to a file (`write_records` → `RecordSink`) or to
   stdout (`StdoutSink`).
+- Writers are opened through `keep_late_fields()` (`undatum/common/late_fields.py`): CSV, TSV,
+  Parquet and Arrow files get the fields that only later records have, and formats with fixed
+  columns fail on them instead of dropping them. `convert` uses it for iterabledata's converter.
 - Files are written to a temporary sibling and renamed on success; formats iterabledata
   cannot write fail before anything is created.
 - On stdout the format is `--format-out`, else the input's text format (CSV, TSV, JSON,

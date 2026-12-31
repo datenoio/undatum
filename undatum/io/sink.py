@@ -5,6 +5,7 @@ from __future__ import annotations
 from collections.abc import Iterable
 from typing import Any, Protocol
 
+from ..common.late_fields import Columns
 from ..common.writer import RecordSink, StdoutSink
 
 
@@ -46,10 +47,25 @@ def stdout_format(format_out: str | None = None) -> str:
     return format_out or hint.get() or "jsonl"
 
 
+def sink_format(output: str | None, format_out: str | None = None) -> str | None:
+    """Format in which :func:`open_sink` writes; ``None`` when it cannot be told."""
+    from ..common.errors import UndatumError
+    from ..common.stdio import format_out_override
+    from ..common.writer import resolve_output_format
+
+    if not output:
+        return stdout_format(format_out)
+    try:
+        return resolve_output_format(output, format_out or format_out_override.get())
+    except UndatumError:
+        return None  # opening the sink reports it
+
+
 def open_sink(
     output: str | None,
     format_out: str | None = None,
     fieldnames: list[str] | None = None,
+    columns: Columns | None = None,
 ) -> RowSink:
     """Open a sink for ``output`` (a path or URI), or for stdout when it is empty.
 
@@ -60,6 +76,7 @@ def open_sink(
         output: Output path or URI; ``None``/empty writes to stdout.
         format_out: Explicit output format (else the extension, or the stdout rules).
         fieldnames: Column order for flat formats.
+        columns: Columns of CSV and TSV files (see :class:`RecordSink`).
 
     Returns:
         A sink with ``write_batch``, ``close`` and ``abort``.
@@ -67,5 +84,7 @@ def open_sink(
     from ..common.stdio import format_out_override
 
     if output:
-        return RecordSink(output, fieldnames, format_out or format_out_override.get())
+        return RecordSink(
+            output, fieldnames, format_out or format_out_override.get(), columns=columns
+        )
     return _StdoutRowSink(stdout_format(format_out), fieldnames)

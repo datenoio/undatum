@@ -10,6 +10,7 @@ buffers grow a little with the file, and the DuckDB paths start at about 80 MB.
 from __future__ import annotations
 
 import csv
+import json
 import os
 import subprocess
 import sys
@@ -89,3 +90,28 @@ def test_peak_memory_is_bounded(inputs, tmp_path, name, engine):
     assert large <= BUDGET_MB, f"{name}: {large:.0f} MB for 1M rows"
     allowed = max(small * MAX_GROWTH, GROWTH_FLOOR_MB)
     assert large - small <= allowed, f"{name}: {small:.0f} -> {large:.0f} MB"
+
+
+@pytest.mark.parametrize("command", ["convert", "rename", "dedup"])
+def test_late_csv_fields_keep_memory_bounded(tmp_path, command):
+    """The records before a late field are written again in batches, not held."""
+    peaks = {}
+    for rows in (250_000, 1_000_000):
+        source, output = tmp_path / f"{rows}.jsonl", tmp_path / f"{rows}.csv"
+        with open(source, "w", encoding="utf8") as handle:
+            for i in range(rows):
+                late = {"late": i} if i >= rows * 0.9 else {}
+                a = 0 if late and command == "dedup" else i  # only dropped records have the field
+                handle.write(json.dumps({"a": a, "b": f"name{i % 1000}", "c": i * 0.5, **late}))
+                handle.write("\n")
+        argv = ["convert", str(source), str(output)]
+        if command == "rename":
+            argv = ["rename", str(source), "--map", "a:x", "--output", str(output)]
+        elif command == "dedup":
+            argv = ["dedup", str(source), "--key-fields", "a", "--output", str(output)]
+        peaks[rows] = peak_mb([*argv, "--engine", "python"])
+        with open(output, encoding="utf8") as handle:
+            assert next(handle).rstrip().endswith("b,c,late")
+    small, large = peaks[250_000], peaks[1_000_000]
+    assert large <= BUDGET_MB
+    assert large - small <= max(small * MAX_GROWTH, GROWTH_FLOOR_MB)

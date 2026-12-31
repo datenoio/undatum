@@ -296,7 +296,7 @@ def build_schema(
                             filename, "csv", get_iterable_options(options)
                         )
                     read_expr = read_expr or duckdb_read_expr(
-                        filename, filetype, get_iterable_options(options)
+                        filename, filetype, get_iterable_options(options), rows=0
                     )
                     # One thread: the count takes about 0.1 s more per 1M records, and up to
                     # 220 MB less memory
