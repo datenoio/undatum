@@ -21,7 +21,7 @@ from starlette.responses import JSONResponse
 
 from .. import __version__
 from ..common.command_utils import duckdb_read_expr
-from ..common.json_layout import create_json_table, json_layout
+from ..common.json_layout import create_json_table, needs_python_reader
 from .api import (
     DEFAULT_ALLOWED_OPS,
     DEFAULT_ORDER_DIRS,
@@ -114,7 +114,7 @@ def build_api_app(
         read_expr = None
         if fmt == "csv":
             read_expr = f"read_csv_auto('{safe_path}')"
-        elif fmt == "json" and json_layout(path) == "object":
+        elif fmt == "json" and needs_python_reader(path):
             create_json_table(conn, table_name, path)
         elif fmt in {"json", "jsonl"}:
             read_expr = duckdb_read_expr(path, fmt)

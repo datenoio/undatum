@@ -143,12 +143,30 @@ What a `.json` file holds decides its records, the same for every command and en
 | Object with a list of objects: `{"total": 2, "items": [{"a": 1}, {"a": 2}]}` | The items of that list (the longest one when there are several); the other fields are not read |
 | Any other object: `{"name": "x", "tags": ["a"]}` | The object, as one record |
 | JSON Lines: one object per line | The lines, as in a `.jsonl` file |
+| Objects one after another in any other way: the output of `jq .`, `{"a": 1}{"a": 2}` | Each object |
 
 A file with one object is read by the Python engine, whole into memory. To query the fields next
 to the list, name the file in the SQL text, where DuckDB reads it as one record:
 
 ```bash
 undatum sql "SELECT total, len(items) AS items FROM 'response.json'" response.json
+```
+
+In a `.jsonl` or `.ndjson` file every object is one record, also when it takes several lines; lists
+inside it are not looked at. Two more rules hold for both kinds of file:
+
+- When the first object is alone on the first line, the file is read by line. An object that
+  follows on the same line, or that takes several lines, then stops the command with an error.
+- A UTF-8 byte order mark at the start of a local file is ignored.
+
+On standard input (`-`) undatum looks at the content instead of the name. One object over several
+lines is read as a `.json` file, everything else that starts with an object as JSON Lines: one
+object on one line is one record, with its lists. Choose with `--format-in json` or
+`--format-in jsonl`:
+
+```bash
+cat response.json | undatum head - --format-in json   # the items inside
+cat response.json | undatum head - --format-in jsonl  # the whole object as one record
 ```
 
 ### Structured, geospatial, scientific, and lakehouse

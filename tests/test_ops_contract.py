@@ -458,7 +458,8 @@ def test_head_scans_only_the_records_it_reads(tmp_path, caplog):
 
 
 # ``.json`` files on which the two readers disagree without undatum's help: DuckDB gives an
-# object at the root as one record, and only DuckDB reads JSON Lines.
+# object at the root, and an array after a byte order mark, as one record, and only DuckDB reads
+# JSON Lines and other rows of objects.
 ITEMS = [{"id": 1, "name": "a", "tags": ["t"]}, {"id": 2, "name": None, "tags": []}]
 IRREGULAR_ITEMS = [{"id": 1, "name": "a"}, {"id": "x"}]
 PARENTS = [{"id": 1, "items": [{"k": 1}]}, {"id": 2, "items": [{"k": 2}]}]
@@ -471,14 +472,40 @@ JSON_FILES = {
     "lines": ("\n".join(map(json.dumps, ITEMS)), ITEMS),
     "irregular_lines": ("\n".join(map(json.dumps, IRREGULAR_ITEMS)) + "\n", IRREGULAR_ITEMS),
     "lines_with_lists": ("\n".join(map(json.dumps, PARENTS)), PARENTS),
+    "indented_objects": ("\n".join(json.dumps(row, indent=2) for row in PARENTS), PARENTS),
+    "irregular_objects": (" ".join(map(json.dumps, IRREGULAR_ITEMS)), IRREGULAR_ITEMS),
+    "marked_array": ("\ufeff" + json.dumps(ITEMS, indent=2), ITEMS),
+    "marked_object": ("\ufeff" + json.dumps({"total": 2, "items": ITEMS}), ITEMS),
+    "marked_lines": ("\ufeff" + "\n".join(map(json.dumps, PARENTS)), PARENTS),
+    "marked_irregular_objects": (
+        "\ufeff" + "".join(map(json.dumps, IRREGULAR_ITEMS)),
+        IRREGULAR_ITEMS,
+    ),
+}
+# In a ``.jsonl`` file every object at the root is a record.
+JSON_LINES_FILES = {
+    "one_indented_object": (json.dumps(PARENTS[0], indent=2), PARENTS[:1]),
+    **{
+        name: JSON_FILES[name]
+        for name in (
+            "indented_objects",
+            "irregular_objects",
+            "marked_lines",
+            "marked_irregular_objects",
+        )
+    },
 }
 
 
 @pytest.mark.parametrize("engine", ["auto", "duckdb", "python"])
-@pytest.mark.parametrize("name", sorted(JSON_FILES))
-def test_engines_find_the_same_records_in_json_files(tmp_path, caplog, name, engine):
-    text, records = JSON_FILES[name]
-    source = tmp_path / "in.json"
+@pytest.mark.parametrize(
+    ("file_name", "name"),
+    [("in.json", name) for name in sorted(JSON_FILES)]
+    + [("in.jsonl", name) for name in sorted(JSON_LINES_FILES)],
+)
+def test_engines_find_the_same_records_in_json_files(tmp_path, caplog, file_name, name, engine):
+    text, records = (JSON_FILES if file_name == "in.json" else JSON_LINES_FILES)[name]
+    source = tmp_path / file_name
     source.write_text(text, encoding="utf8")
     for operation, cfg, expected in [
         ("rename", RenameConfig(mapping={"id": "key"}), None),
@@ -498,7 +525,17 @@ def test_engines_find_the_same_records_in_json_files(tmp_path, caplog, name, eng
 
 
 @pytest.mark.parametrize(
-    "text", ['{"a": 1},\n{"a": 2}\n', '{"items": [{"a": 1}', '{"a": 1}\n{"a":']
+    "text",
+    [
+        '{"a": 1},\n{"a": 2}\n',
+        '{"items": [{"a": 1}',
+        '{"a": 1}\n{"a":',
+        '{"a": 1}\n{"a": 2} {"a": 3}\n',
+        '{"a": 1}{"a":',
+        '{\n"a": 1\n}\n{\n"a": x\n}\n',
+        '\ufeff[{"a": 1}',
+        '\ufeff{"a": 1}\n\ufeff{"a": 2}\n',
+    ],
 )
 def test_engines_report_the_same_error_for_broken_json(tmp_path, text):
     source = tmp_path / "in.json"
@@ -517,9 +554,10 @@ def test_engines_report_the_same_error_for_broken_json(tmp_path, text):
     assert len(errors) == 1
 
 
-def test_json_lines_in_a_json_file_use_duckdb(tmp_path, caplog):
+@pytest.mark.parametrize("name", ["lines", "indented_objects", "marked_lines"])
+def test_rows_of_objects_in_a_json_file_use_duckdb(tmp_path, caplog, name):
     source = tmp_path / "in.json"
-    source.write_text(JSON_FILES["lines"][0], encoding="utf8")
+    source.write_text(JSON_FILES[name][0], encoding="utf8")
     with caplog.at_level("DEBUG", logger="undatum.ops.runner"):
         run("rename", RenameConfig(), open_source(str(source)), str(tmp_path / "o.jsonl"))
     assert any("rename: DuckDB engine" in message for message in caplog.messages)

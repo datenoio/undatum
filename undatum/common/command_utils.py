@@ -472,10 +472,10 @@ def duckdb_read_expr(
         return expr
     if source_type in ("json", "jsonl"):
         from .json_columns import json_typed_expr
-        from .json_layout import json_layout
+        from .json_layout import needs_python_reader
 
-        if source_type == "json" and json_layout(filename) == "object":
-            raise ValueError(f"DuckDB does not find the records of the JSON object in {filename}")
+        if source_type == "json" and needs_python_reader(filename):
+            raise ValueError(f"DuckDB does not find the records of the JSON document in {filename}")
         return json_typed_expr(filename, rows)
     if source_type == "parquet":
         escaped = filename.replace("'", "''")

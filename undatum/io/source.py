@@ -24,7 +24,7 @@ from ..common.field_types import (
 )
 from ..common.format_names import format_from_name
 from ..common.json_columns import Shape, json_relation
-from ..common.json_layout import json_layout
+from ..common.json_layout import needs_python_reader
 from ..common.late_fields import track_fields
 
 logger = logging.getLogger(__name__)
@@ -175,7 +175,7 @@ class RowSource:
         fmt = self.format_id or detected_format
         if fmt not in (*DUCKABLE_FILE_TYPES, "tsv") or (codec or "raw") not in DUCKABLE_CODECS:
             return None
-        if fmt == "json" and json_layout(self.path) == "object":
+        if fmt == "json" and needs_python_reader(self.path):
             return None  # DuckDB does not look for the records inside the object
         return "csv" if fmt == "tsv" else fmt
 
@@ -187,9 +187,9 @@ class RowSource:
         flattening, ``--on-error skip|warn``, XML tags — CSV text in an encoding DuckDB does
         not read (anything but UTF-8 without the ``encodings`` extension), and CSV headers
         DuckDB cannot name as the Python reader does (empty, or names that differ only by
-        case) force the Python reader, and so does a ``.json`` file that holds one object
-        (:func:`~undatum.common.json_layout.json_layout`). CSV is read as text with the header
-        the Python reader takes from the first line.
+        case) force the Python reader, and so does a ``.json`` file whose records only that reader
+        finds (:func:`~undatum.common.json_layout.needs_python_reader`). CSV is read as text with
+        the header the Python reader takes from the first line.
 
         JSON has the types DuckDB infers, for profiles: date-like strings are dates. Records
         that are written again come from :meth:`duckdb_relation`.

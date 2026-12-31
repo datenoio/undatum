@@ -27,7 +27,7 @@ from ..common.duckdb_config import duckdb_connection, one_thread
 from ..common.engine_selector import detect_file_type, validate_engine
 from ..common.errors import UndatumError, cli_guidance, exit_code_for
 from ..common.format_names import format_from_name
-from ..common.json_layout import json_layout, json_lines_copy
+from ..common.json_layout import json_lines_copy, needs_python_reader
 from ..common.progress import progress
 from ..common.schema_utils import duckdb_decompose, duckdb_to_json_schema_type
 from ..common.scheme import generate_scheme_from_file
@@ -268,7 +268,7 @@ def build_schema(
                 if compression is None:
                     compression = "raw"
 
-        if filetype == "json" and json_layout(filename) == "object":
+        if filetype == "json" and needs_python_reader(filename):
             options = {**options, "format_in": None, "filetype": None}  # not of the copy
             with json_lines_copy(filename) as copy:
                 found = build_schema(copy, objects_limit, engine, "jsonl", "raw", options)

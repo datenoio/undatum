@@ -12,6 +12,7 @@ import sys
 
 import pytest
 
+from undatum.cmds.counter import count_records
 from undatum.common.stdio import (
     _MAGIC_CODECS,
     detect_stream_format,
@@ -83,6 +84,47 @@ def test_spool_stdin_duckdb_checksum_is_not_a_codec(marker, codec):
     assert path.endswith(".duckdb")
     compressed = marker.ljust(8, b"\x01") + b"DUCK.csv" + bytes(4096)
     assert detect_stream_format(compressed)[1] == codec
+
+
+NESTED = {"a": 1, "n": [{"x": 1}, {"x": 2}]}
+
+
+@pytest.mark.parametrize(
+    "data,suffix,count",
+    [
+        (json.dumps(NESTED), ".jsonl", 1),
+        (json.dumps(NESTED) + "\n", ".jsonl", 1),
+        ("\ufeff" + json.dumps(NESTED) + "\n", ".jsonl", 1),
+        (json.dumps(NESTED, indent=2) + "\n", ".json", 2),  # as in a .json file
+        ("\ufeff" + json.dumps(NESTED, indent=2), ".json", 2),
+        pytest.param(
+            json.dumps({"t": "x" * 100_000, **NESTED}, indent=2), ".json", 2, id="long-object"
+        ),
+        ((json.dumps(NESTED, indent=2) + "\n") * 3, ".jsonl", 3),  # jq .
+        (json.dumps(NESTED) * 3, ".jsonl", 3),
+        ("\ufeff" + (json.dumps(NESTED) + "\n") * 3, ".jsonl", 3),
+        ("\ufeff" + json.dumps([NESTED] * 3), ".json", 3),
+    ],
+)
+def test_json_streams_give_the_same_records_on_every_engine(data, suffix, count):
+    for content, codec in ((data.encode(), ""), (gzip.compress(data.encode()), ".gz")):
+        path = spool_stdin(stream=io.BytesIO(content))
+        assert path.endswith(suffix + codec)
+        for engine in ("auto", "duckdb", "python"):
+            assert count_records(path, {"engine": engine}) == count
+
+
+def test_explicit_json_lines_keep_an_object_whole():
+    path = spool_stdin("jsonl", stream=io.BytesIO(json.dumps(NESTED, indent=2).encode()))
+    for engine in ("auto", "duckdb", "python"):
+        assert count_records(path, {"engine": engine}) == 1
+
+
+@pytest.mark.parametrize("engine", ["auto", "duckdb", "python"])
+def test_pipe_indented_object_into_head(engine):
+    result = run(["head", "-", "--engine", engine], stdin=json.dumps(NESTED, indent=2))
+    assert result.returncode == 0, result.stderr
+    assert json.loads(result.stdout) == NESTED["n"]
 
 
 @pytest.mark.parametrize(
