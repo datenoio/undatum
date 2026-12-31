@@ -18,6 +18,7 @@ from typing import Any
 
 from .errors import FormatError
 from .format_names import FAST_WRITABLE, format_from_name
+from .late_fields import keep_late_fields
 from .path_utils import is_uri
 
 logger = logging.getLogger(__name__)
@@ -291,7 +292,9 @@ class RecordSink:
         if self._writer is None:
             if self.fieldnames is None and _is_flat_only(self.format_id):
                 self.fieldnames = collect_fieldnames(records)
-            self._writer = _open_writer(self._target, self.format_id, self._args())
+            self._writer = keep_late_fields(
+                lambda path: _open_writer(path, self.format_id, self._args()), self._target
+            )
         self._writer.write_bulk([normalize_for_json(record) for record in records])
         self.count += len(records)
 
@@ -314,7 +317,7 @@ class RecordSink:
         """Discard the output after a failure."""
         if self._writer is not None:
             try:
-                self._writer.close()
+                getattr(self._writer, "discard", self._writer.close)()
             except Exception:  # pragma: no cover - best effort cleanup
                 logger.debug("Failed to close writer for %s", self._target, exc_info=True)
             self._writer = None

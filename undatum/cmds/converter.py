@@ -627,8 +627,11 @@ class Converter:
         return _native_bulk_pair(in_fmt, out_fmt)
 
     @staticmethod
-    def _with_spreadsheet_reader():
-        """Read the spreadsheets iterable.convert opens with fastexcel, as the other commands do.
+    def _with_undatum_io():
+        """Open the files of iterable.convert as the other commands do.
+
+        Spreadsheets are read with fastexcel, and outputs keep the fields that only later
+        records have (see :mod:`undatum.common.late_fields`).
 
         CSV dialect options and writer codec options go to ``convert`` itself
         (``iterableargs``, ``toiterableargs``, ``tocodecargs``; iterabledata 1.1).
@@ -639,11 +642,20 @@ class Converter:
         def _ctx():
             import iterable.convert.core as convert_core
 
+            from ..common.late_fields import keep_late_fields
             from ..common.s3_iterable import _open_spreadsheet
 
             original = convert_core.open_iterable
 
             def wrapped(*args, **kwargs):
+                if kwargs.get("mode") == "w":
+                    options = kwargs.pop("iterableargs", None) or {}
+                    return keep_late_fields(
+                        lambda path: original(
+                            path, *args[1:], iterableargs=dict(options), **kwargs
+                        ),
+                        args[0],
+                    )
                 spreadsheet = _open_spreadsheet(args, kwargs)
                 return spreadsheet if spreadsheet is not None else original(*args, **kwargs)
 
@@ -833,12 +845,14 @@ class Converter:
         from iterable.convert import convert as iterable_convert
 
         try:
-            with self._with_spreadsheet_reader():
+            with self._with_undatum_io():
                 result = iterable_convert(fromfile, tofile, tocodecargs=codecargs, **convert_kwargs)
             _raise_write_errors(result, tofile)
         except (FileNotFoundError, PermissionError, FormatError, ConversionError):
             raise
         except Exception as e:
+            if isinstance(e.__cause__, ConversionError):
+                raise e.__cause__ from None  # iterabledata wraps errors of the writer
             # Surface a helpful error when the input format is not supported.
             file_type = get_file_type(fromfile)
             if file_type is None or file_type not in constants.SUPPORTED_FILE_TYPES:
@@ -881,6 +895,7 @@ class Converter:
         from iterable.helpers.utils import dict_generator, make_flat
         from iterable.types import ConversionResult
 
+        from ..common.late_fields import keep_late_fields
         from ..common.s3_iterable import open_path as open_iterable
 
         start = time.time()
@@ -948,8 +963,11 @@ class Converter:
                 if out_ext:
                     out_args["format"] = out_ext
 
-            it_out = open_iterable(
-                actual_tofile, mode="w", iterableargs=out_args, codecargs=codecargs
+            it_out = keep_late_fields(
+                lambda path: open_iterable(
+                    path, mode="w", iterableargs=dict(out_args), codecargs=codecargs
+                ),
+                actual_tofile,
             )
 
             records = wrap_iterable(
@@ -978,6 +996,9 @@ class Converter:
                 rows_in += len(processed)
                 rows_out += len(processed)
 
+            # Closing can still write (and fail), so it comes before the output is published.
+            writer, it_out = it_out, None
+            writer.close()
             if atomic and temp_file:
                 os.replace(temp_file, tofile)
                 temp_file = None
@@ -1057,7 +1078,7 @@ class Converter:
 
         logger.info("Bulk mode: converting %s -> %s (target: .%s)", source, dest, target_ext)
         pattern = options.get("filename_pattern") or None
-        with self._with_spreadsheet_reader():
+        with self._with_undatum_io():
             result = iterable_bulk_convert(
                 source,
                 dest,

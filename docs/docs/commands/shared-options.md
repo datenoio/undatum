@@ -46,6 +46,11 @@ CSV/TSV stdout includes the fields found in the first batch. If later records in
 additional fields, the command exits with an error instead of dropping those values.
 Use `-O jsonl` for records with varying fields, or `select --fields` to choose fixed columns.
 
+Parquet and Arrow/Feather output keeps every field, also when only later records have it, and
+widens a column's type when later values need it (whole numbers, then decimals). A field whose
+values have no common type, such as numbers and text, stops the command. ORC, Avro and SQLite
+fix their columns with the first batch of records; a new field after it stops the command.
+
 `--format-in` changes the data format independently of compression: gzip, zstd, bz2 and
 xz on stdin are still decompressed when a format is supplied. Attached short options
 such as `-Ojsonl` work like `-O jsonl`; the last repeated format option takes precedence.
