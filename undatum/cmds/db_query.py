@@ -4,8 +4,7 @@ import csv
 import logging
 import sys
 
-import orjson
-
+from ..common import json_text
 from ..common.db_connection import DatabaseConnectionError, get_db_connection, parse_db_uri
 from ..common.db_source import ITERABLE_ONLY_DB_ENGINES, detect_db_engine, open_db_source
 from ..common.errors import DatabaseError, ValidationError
@@ -200,7 +199,7 @@ class DatabaseQueryExecutor:
         """Write an iterable of dict rows as JSONL."""
         count = 0
         for record in rows:
-            json_line = orjson.dumps(record, option=orjson.OPT_APPEND_NEWLINE).decode("utf-8")
+            json_line = json_text.dumps(record) + "\n"
             out_file.write(json_line)
             count += 1
         logger.info(f"Output {count} records in JSONL format")
@@ -261,7 +260,7 @@ class DatabaseQueryExecutor:
                         record = {f"column_{i}": val for i, val in enumerate(row)}
 
                 # Write JSON line
-                json_line = orjson.dumps(record, option=orjson.OPT_APPEND_NEWLINE).decode("utf-8")
+                json_line = json_text.dumps(record) + "\n"
                 out_file.write(json_line)
                 count += 1
 

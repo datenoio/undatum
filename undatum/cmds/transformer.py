@@ -4,8 +4,7 @@ import logging
 import sys
 from runpy import run_path
 
-import orjson
-
+from ..common import json_text
 from ..common.command_utils import (
     ITERABLE_OPTIONS_KEYS,  # noqa: F401
     get_iterable_options,
@@ -132,9 +131,7 @@ class Transformer:
                     if write_to_iterable:
                         batch.append(item)
                     else:
-                        sys.stdout.write(
-                            orjson.dumps(item, option=orjson.OPT_APPEND_NEWLINE).decode("utf8")
-                        )
+                        sys.stdout.write(json_text.dumps(item) + "\n")
 
                 # Flush remaining batch
                 if write_to_iterable and len(batch) > 0:

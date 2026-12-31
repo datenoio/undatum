@@ -1,6 +1,7 @@
 """File format conversion module."""
 
 import functools
+import json
 import logging
 import os
 import time
@@ -220,8 +221,6 @@ def _is_flat(item):
 
 def express_analyze_jsonl(filename, itemlimit=100):
     """Quickly analyze JSONL file structure."""
-    import orjson
-
     isflat = True
     n = 0
     keys = set()
@@ -230,7 +229,7 @@ def express_analyze_jsonl(filename, itemlimit=100):
             n += 1
             if n > itemlimit:
                 break
-            record = orjson.loads(line)
+            record = json.loads(line)
             if isflat:
                 if not _is_flat(record):
                     isflat = False
@@ -672,11 +671,13 @@ class Converter:
 
         Covers CSV/TSV, JSON, JSON Lines and Parquet in and out (plain, gzip or zstd). The
         records equal the Python engine's: CSV values stay text and empty CSV fields stay
-        empty strings. With ``--engine auto``, inputs whose values DuckDB would write as
-        different values (see :func:`duckdb_copy_keeps_values`) use the Python engine.
+        empty strings. Inputs whose values DuckDB would write differently use the Python
+        engine: for JSON and JSON Lines output when a record would have other text (see
+        :func:`json_lines_copy_query`), for other formats with ``--engine auto`` (see
+        :func:`duckdb_copy_keeps_values`).
 
         Returns:
-            :class:`CopyResult` when DuckDB wrote ``tofile``, ``None`` to use the
+            :class:`CopyResult` when DuckDB wrote ``tofile``, or ``None`` to use the
             iterabledata path.
         """
         import time
@@ -686,10 +687,12 @@ class Converter:
         from ..common.duckdb_config import duckdb_connection
         from ..common.engine_selector import validate_engine
         from ..common.writer import (
+            JSON_LINES_STOP,
             AtomicFileTarget,
             csv_copy_query,
             duckdb_copy_keeps_values,
             duckdb_copy_options,
+            json_lines_copy_query,
             resolve_output_format,
         )
         from ..io import RowSource
@@ -710,25 +713,38 @@ class Converter:
         # A conversion streams: one thread keeps memory bounded (about 100-150 MB for millions
         # of rows) and is nearly as fast, since COPY preserves the input order.
         conn = duckdb_connection(options, "row")
+        json_out = out_fmt in ("json", "jsonl")
         try:
             relation = source.duckdb_relation(conn)
             if relation is None:
                 return None
-            described = conn.execute(f"DESCRIBE SELECT * FROM {relation}").fetchall()
-            types = {str(row[0]): str(row[1]).upper() for row in described}
-            if engine == "auto" and not duckdb_copy_keeps_values(
-                types.values(), out_fmt or "", from_json=source.format_id in ("json", "jsonl")
-            ):
+            select = f"SELECT * FROM {relation}"
+            from_json = source.format_id in ("json", "jsonl")
+            query = None
+            if json_out:
+                query = json_lines_copy_query(conn, select, from_json=from_json)
+            else:
+                described = conn.execute(f"DESCRIBE {select}").fetchall()
+                types = {str(row[0]): str(row[1]).upper() for row in described}
+                if engine != "auto" or duckdb_copy_keeps_values(
+                    types.values(), out_fmt or "", from_json=from_json
+                ):
+                    # Empty CSV fields are empty strings, which CSV output writes as the
+                    # Python writer
+                    query = csv_copy_query(conn, select, out_fmt, types)
+            if query is None:
                 logger.debug("convert: column types need the Python writer")
                 return None
-            # Empty CSV fields are empty strings, which CSV output writes as the Python writer
-            query = csv_copy_query(conn, f"SELECT * FROM {relation}", out_fmt, types)
             with AtomicFileTarget(target) as stage:
                 escaped = stage.target.replace("'", "''")
                 copied = conn.execute(f"COPY ({query}) TO '{escaped}' ({copy_options})").fetchall()
                 stage.commit()
         except duckdb.Error as exc:
-            logger.warning("DuckDB convert failed, using the Python engine: %s", exc)
+            # Records fetched from DuckDB would not do instead: its JSON values are strings.
+            if JSON_LINES_STOP in str(exc):
+                logger.debug("convert: a value needs the Python writer")
+            else:
+                logger.warning("DuckDB convert failed, using the Python engine: %s", exc)
             return None
         finally:
             conn.close()
@@ -831,7 +847,12 @@ class Converter:
         ):
             try:
                 result = self._convert_python_parallel(
-                    fromfile, tofile, convert_kwargs, int(threads), options, codecargs=codecargs
+                    fromfile,
+                    tofile,
+                    convert_kwargs,
+                    int(threads),
+                    options,
+                    codecargs=codecargs,
                 )
                 if options.get("summary", True):
                     logger.info(format_conversion_summary(result))
