@@ -14,8 +14,10 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
 
-# Tool arguments that name files.
-PATH_ARGUMENTS = ("path", "input_path", "output_path", "source", "target")
+# Tool arguments that name files or directories, besides those with a path-like suffix.
+PATH_ARGUMENTS = ("path", "source", "target")
+_PATH_SUFFIXES = ("_path", "_file", "_dir", "_directory")
+_PATH_LIST_SUFFIXES = ("_paths", "_files", "_dirs")
 
 
 class SandboxViolation(Exception):
@@ -89,6 +91,16 @@ def current_sandbox() -> ToolSandbox:
     return _SANDBOX
 
 
+def is_path_argument(name: str) -> bool:
+    """Whether the tool argument ``name`` holds one path."""
+    return name in PATH_ARGUMENTS or name.endswith(_PATH_SUFFIXES)
+
+
+def is_path_list_argument(name: str) -> bool:
+    """Whether the tool argument ``name`` holds a list of paths."""
+    return name.endswith(_PATH_LIST_SUFFIXES)
+
+
 def check_tool_arguments(arguments: dict[str, Any]) -> dict[str, Any]:
     """Validate path arguments against the active sandbox.
 
@@ -103,10 +115,10 @@ def check_tool_arguments(arguments: dict[str, Any]) -> dict[str, Any]:
         return arguments
     checked = dict(arguments)
     for name, value in arguments.items():
-        if name in PATH_ARGUMENTS or name.endswith("_path"):
+        if is_path_argument(name):
             if isinstance(value, str) and value:
                 checked[name] = sandbox.resolve(name, value)
-        elif name.endswith("_paths") and isinstance(value, (list, tuple)):
+        elif is_path_list_argument(name) and isinstance(value, (list, tuple)):
             checked[name] = [
                 sandbox.resolve(name, item) if isinstance(item, str) and item else item
                 for item in value

@@ -5,7 +5,7 @@ import os
 import pytest
 
 from undatum.tools import schemas
-from undatum.tools.sandbox import configure_sandbox
+from undatum.tools.sandbox import configure_sandbox, is_path_argument, is_path_list_argument
 
 
 @pytest.fixture
@@ -83,3 +83,40 @@ def test_unrestricted_when_allowed_anywhere(tmp_path):
     source.write_text("a\n1\n", encoding="utf8")
     result = schemas.call_tool("query_sql", {"path": str(source), "query": "SELECT * FROM data"})
     assert result["ok"] is True
+
+
+@pytest.mark.parametrize("tool,args", [("sort", {"by": ["a"]}), ("dedup", {"low_memory": True})])
+def test_temp_dir_outside_root_is_rejected(sandbox, tool, args):
+    root, outside = sandbox
+    (root / "many.csv").write_text("a\n" + "".join(f"{i}\n" for i in range(50)))
+    before = sorted(os.listdir(outside.parent))
+    arguments = {"input_path": "many.csv", "temp_dir": str(outside.parent), **args}
+    result = schemas.call_tool(tool, arguments)
+    assert result["ok"] is False
+    assert result["code"] == "path_outside_root"
+    assert sorted(os.listdir(outside.parent)) == before
+
+
+def test_temp_dir_inside_root_works(sandbox):
+    root, _ = sandbox
+    (root / "many.csv").write_text("a\n" + "".join(f"{i}\n" for i in range(50)))
+    (root / "tmp").mkdir()
+    result = schemas.call_tool(
+        "sort", {"input_path": "many.csv", "by": ["a"], "memory_rows": 10, "temp_dir": "tmp"}
+    )
+    assert result["ok"], result
+    assert os.listdir(root / "tmp") == []
+
+
+def test_every_path_parameter_is_checked():
+    """A new operation option that names a file or directory must go through the sandbox."""
+    words = {"path", "paths", "file", "files", "dir", "dirs", "directory", "folder"}
+    unchecked = [
+        f"{tool['name']}.{name}"
+        for tool in schemas.GENERATED_TOOL_DEFINITIONS
+        for name, schema in tool["parameters"]["properties"].items()
+        if words & set(name.split("_"))
+        or schema.get("description", "").startswith(("Directory", "File", "Path", "Input file"))
+        if not (is_path_argument(name) or is_path_list_argument(name))
+    ]
+    assert unchecked == []

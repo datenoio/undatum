@@ -158,7 +158,7 @@ commands once the server is configured (see [MCP server](#mcp-server)):
 An agent may follow instructions hidden in the data it reads, so the tools are sandboxed:
 
 - **Filesystem root.** Every path argument (`path`, `input_path`, `output_path`, `source`,
-  `target`, and any `*_path` / `*_paths` argument) must resolve inside the root directory — `--root` for `undatum mcp serve`, `root=`
+  `target`, `temp_dir`, and any `*_path` / `*_paths` argument) must resolve inside the root directory — `--root` for `undatum mcp serve`, `root=`
   for `get_tools()`, the current directory by default. `../`, absolute paths outside the root and
   symlinks that point outside are rejected with `path_outside_root`; remote URIs (`s3://`, ...)
   with `remote_uri_not_allowed`.
