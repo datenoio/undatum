@@ -41,8 +41,10 @@ jobs:
   audit:
     name: Dependency vulnerability audit
     runs-on: ubuntu-latest
-    # Advisory until the first triage; then remove continue-on-error and document ignores
-    # with --ignore-vuln <ID> plus a comment.
+    # Advisory while it reports orjson: no release fixes its advisories and undatum is exposed
+    # to them, so they are not ignored here (triage of 2026-12-31: SECURITY.md, "Known
+    # advisories in dependencies"). Once orjson is fixed or replaced, remove continue-on-error
+    # and document later ignores with --ignore-vuln <ID> plus a comment.
     continue-on-error: true
     steps:
     - uses: actions/checkout@v7

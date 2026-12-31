@@ -221,6 +221,27 @@ include = ["undatum*"]
 [tool.setuptools.data-files]
 "share/man/man1" = ["man/undatum.1"]
 
+[tool.uv]
+# Read by uv only (uv.lock: CI, release binaries); pip ignores these tables.
+constraint-dependencies = [
+    # GHSA-mmhr-3c5m-f64f is fixed in 4.0.0, which needs Python 3.11.5; without the marker
+    # the lock keeps 2.10 for every Python version, because undatum supports 3.11.0.
+    "soupsieve>=4.0.0; python_full_version >= '3.11.5'",
+]
+
+# pyducklake 1.0.12 (iterabledata[lakehouse]) is the newest release that accepts DuckDB 2 and
+# caps pyarrow below 25, which kept the lock on a pyarrow with GHSA-9v8h-qqgm-4m35 (fixed in
+# 26.0.1). Its other requirements are unchanged here; remove the table when a pyducklake
+# release accepts both DuckDB 2 and pyarrow 26.
+[[tool.uv.dependency-metadata]]
+name = "pyducklake"
+version = "1.0.12"
+requires-dist = [
+    "click<9,>=8.0",
+    "duckdb>=1.5",
+    "pyarrow>=18.0",
+]
+
 [tool.ruff]
 line-length = 100
 target-version = "py311"

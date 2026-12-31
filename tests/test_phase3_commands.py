@@ -1,7 +1,9 @@
 """Tests for Phase 3 data processing commands."""
 
+import duckdb
 import pytest
 
+from undatum.cmds import joiner as joiner_module
 from undatum.cmds.differ import Differ
 from undatum.cmds.excluder import Excluder
 from undatum.cmds.formatter import Formatter
@@ -66,6 +68,30 @@ class TestJoiner:
         content = output_file.read_text()
         # Should include Charlie (from file1 but not in file2)
         assert "Charlie" in content
+
+    @pytest.mark.parametrize("join_type", ["inner", "left", "right", "full"])
+    @pytest.mark.parametrize("fmt", ["csv", "jsonl", "parquet"])
+    def test_join_runs_in_duckdb(self, tmp_path, monkeypatch, fmt, join_type):
+        """The DuckDB query is valid: a failing one falls back to the Python engine unseen."""
+        copy = {"csv": "FORMAT csv, HEADER", "jsonl": "FORMAT json", "parquet": "FORMAT parquet"}
+        left, right = tmp_path / f"left.{fmt}", tmp_path / f"right.{fmt}"
+        rows = "SELECT * FROM (VALUES ('1', 'a'), ('2', 'b')) t(id, x)"
+        duckdb.sql(f"COPY ({rows}) TO '{left}' ({copy[fmt]})")
+        rows = "SELECT * FROM (VALUES ('2', 'c'), ('3', 'd')) t(id, y)"
+        duckdb.sql(f"COPY ({rows}) TO '{right}' ({copy[fmt]})")
+
+        def python_engine(*args, **kwargs):
+            raise AssertionError("join fell back to the Python engine")
+
+        monkeypatch.setattr(joiner_module, "open_iterable", python_engine)
+        output = tmp_path / "out.csv"
+        Joiner().join(
+            str(left),
+            str(right),
+            {"output": str(output), "on": "id", "type": join_type, "engine": "duckdb"},
+        )
+        expected = {"inner": 1, "left": 2, "right": 2, "full": 3}[join_type]
+        assert len(output.read_text().splitlines()) == expected + 1
 
 
 class TestDiffer:
