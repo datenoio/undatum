@@ -33,8 +33,8 @@ def detect_encoding(filename: str, limit: int = 1000000) -> dict[str, Any]:
 
 
 def open_text_sample(filename: str, encoding: str = "utf8") -> Any:
-    """Open a text file for reading, decompressing ``.gz``, ``.bz2``, ``.xz``, ``.zst``
-    and ``.zip`` (first member) on the fly.
+    """Open a text file for reading, decompressing ``.gz``, ``.bz2``, ``.xz``, ``.zst``,
+    ``.lz4`` and ``.zip`` (first member) on the fly.
 
     Args:
         filename: Path to the file.
@@ -63,6 +63,10 @@ def open_text_sample(filename: str, encoding: str = "utf8") -> Any:
 
         raw = zstandard.ZstdDecompressor().stream_reader(open(filename, "rb"), closefd=True)
         return io.TextIOWrapper(raw, encoding=encoding, errors="replace")
+    if lower.endswith(".lz4"):
+        import lz4.frame
+
+        return lz4.frame.open(filename, "rt", encoding=encoding, errors="replace")
     if lower.endswith(".zip"):
         import zipfile
 
