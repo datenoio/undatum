@@ -60,6 +60,22 @@ def validate_rules_chunk(
     return violations, len(chunk)
 
 
+def new_field_stats(key: str) -> dict[str, Any]:
+    """The ``stats`` aggregates of a field without values."""
+    return {
+        "key": key,
+        "uniq": {},
+        "kinds": set(),
+        "n_uniq": 0,
+        "total": 0,
+        "share_uniq": 0.0,
+        "minlen": None,
+        "maxlen": 0,
+        "avglen": 0,
+        "totallen": 0,
+    }
+
+
 def accumulate_stats(
     item: Any, fielddata: dict[str, Any], fieldtypes: dict[str, Any], types: Any
 ) -> None:
@@ -77,22 +93,15 @@ def accumulate_stats(
     for k, v in iter_fields(item):
         fd = fielddata.get(k)
         if fd is None:
-            fd = fielddata[k] = {
-                "key": k,
-                "uniq": {},
-                "kinds": set(),
-                "n_uniq": 0,
-                "total": 0,
-                "share_uniq": 0.0,
-                "minlen": None,
-                "maxlen": 0,
-                "avglen": 0,
-                "totallen": 0,
-            }
+            fd = fielddata[k] = new_field_stats(k)
             fieldtypes[k] = {"key": k, "types": {}}
         fd["kinds"].add(value_kind(v))
         value = _digest(v) if isinstance(v, (dict, list, tuple)) else v
-        seen = fd["uniq"].get(value, 0)
+        try:
+            seen = fd["uniq"].get(value, 0)
+        except TypeError:  # not hashable, such as BSON decimals
+            value = _digest(v)
+            seen = fd["uniq"].get(value, 0)
         fd["uniq"][value] = seen + 1
         fd["total"] += 1
         if seen == 0:
@@ -108,7 +117,7 @@ def accumulate_stats(
 
 
 def _digest(value: Any) -> bytes:
-    """A key for the distinct values of a nested field, which are not kept themselves."""
+    """A key for a distinct value that cannot be one itself (nested values are not kept)."""
     import json
 
     import xxhash
