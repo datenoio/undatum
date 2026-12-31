@@ -16,7 +16,15 @@ FAST_FORMATS = {
     "arrow": "arrow",
     "feather": "arrow",
 }
-FAST_CODECS = {"gz": "gz", "zst": "zst", "zstd": "zst", "bz2": "bz2", "xz": "xz", "zip": "zip"}
+FAST_CODECS = {
+    "gz": "gz",
+    "zst": "zst",
+    "zstd": "zst",
+    "bz2": "bz2",
+    "xz": "xz",
+    "lz4": "lz4",
+    "zip": "zip",
+}
 # Every format in FAST_FORMATS can be written by iterabledata.
 FAST_WRITABLE = frozenset(FAST_FORMATS.values())
 

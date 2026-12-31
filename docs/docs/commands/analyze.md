@@ -37,6 +37,13 @@ undatum analyze nested.jsonl --flatten-nested
 - AI-generated field descriptions (with `--autodoc`)
 - AI-generated dataset summary (with `--autodoc`)
 
+DuckDB reads CSV, JSON, JSON Lines and Parquet, plain or compressed with gzip or zstd (Parquet:
+plain only). Every other format and codec (ORC, Arrow, `.bz2`, `.xz`, `.lz4`, compressed Parquet, ...)
+is read by the Python engine: the fields come from the first `--limit` records, and the whole file is
+read to count them. A file that cannot be read (damaged, `.7z`, `.parquet.zst`, an unknown
+extension) stops the command with an error and a non-zero exit code. `--engine duckdb` does not
+switch to the Python engine and stops as well.
+
 **Read and scan options:**
 - `--delimiter` — CSV/TSV separator (auto-detected when omitted: comma, semicolon, tab, or pipe)
 - `--quotechar` — CSV quote character
