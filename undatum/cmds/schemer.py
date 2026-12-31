@@ -1,31 +1,30 @@
 """Schema generation and extraction module."""
 
-import csv
 import glob
-import io
 import json
 import logging
 import os
 import sys
 import tempfile
 import zipfile
-from typing import IO
+from typing import IO, Any
 
 import orjson
 import xxhash
 import yaml
 from pydantic import BaseModel
-from pyzstd import ZstdFile
 
-from ..ai import get_ai_service, get_description, get_fields_info
+from ..ai import get_ai_service, get_fields_info
 from ..common.command_utils import (
     duckdb_can_decode,
     duckdb_read_expr,
     get_iterable_options,
+    nested_keep_parents,
     resolve_csv_delimiter,
 )
-from ..common.duckdb_config import duckdb_connection
-from ..common.engine_selector import detect_file_type
+from ..common.duckdb_config import duckdb_connection, one_thread
+from ..common.engine_selector import detect_file_type, validate_engine
+from ..common.errors import UndatumError, cli_guidance, exit_code_for
 from ..common.format_names import format_from_name
 from ..common.progress import progress
 from ..common.schema_utils import duckdb_decompose, duckdb_to_json_schema_type
@@ -75,62 +74,6 @@ DELIMITED_FILES = ["csv", "tsv"]
 ANALYZER_SCHEMA_FORMATS = {"xlsx", "xls", "xml", "docx"}
 
 
-def table_from_objects(
-    objects: list,
-    id: str,
-    objects_limit: int,
-    in_memory: bool = False,
-    filetype="csv",
-    autodoc: bool = False,
-    lang: str = "English",
-):
-    """Reconstruct a table schema from a list of objects.
-
-    With ``in_memory``, DuckDB describes an Arrow table of the (dict) records instead of a
-    temporary file.
-    """
-    table = TableSchema(id=id)
-    table.num_records = len(objects)
-    if autodoc:
-        f = io.StringIO()
-        writer = csv.writer(f)
-        writer.writerows(objects[:MAX_SAMPLE_SIZE])
-        table.description = get_description(f.getvalue(), language=lang)
-    if in_memory:
-        from ..io.arrow import records_table
-
-        frame = records_table(objects, mixed_as_text=True)
-        columns_raw = duckdb_decompose(frame=frame, path="*", limit=objects_limit)
-    else:
-        tfile = tempfile.NamedTemporaryFile(
-            suffix="." + filetype, mode="w", encoding="utf8", delete=False
-        )
-        tfile.close()
-        tfile_real = ZstdFile(tfile.name, mode="w", level_or_option=9)
-        wrapper = io.TextIOWrapper(tfile_real, encoding="utf8", write_through=True)
-        if filetype == "csv":
-            writer = csv.writer(wrapper)
-            writer.writerows(objects[:objects_limit])
-        elif filetype == "jsonl":
-            for row in objects[:objects_limit]:
-                wrapper.write(json.dumps(row) + "\n")
-        tfile_real.close()
-        # Getting structure
-        columns_raw = duckdb_decompose(tfile.name, filetype=filetype, path="*", limit=objects_limit)
-        os.remove(tfile.name)
-    is_flat = True
-    table.num_cols = len(columns_raw)
-
-    for column in columns_raw:
-        field = FieldSchema(name=column[0], ftype=column[1], is_array=column[2])
-        table.fields.append(field)
-        if field.ftype == "STRUCT" or field.is_array:
-            is_flat = False
-        table.is_flat = is_flat
-    table.num_records = len(objects)
-    return table
-
-
 def _schema_from_analyzer(
     filename: str, filetype: str, objects_limit: int, table: TableSchema
 ) -> TableSchema:
@@ -139,9 +82,7 @@ def _schema_from_analyzer(
 
     report = analyze(filename, filetype=filetype, objects_limit=objects_limit)
     if not report.tables:
-        table.success = False
-        table.error = f"No tables found in {filename}"
-        return table
+        raise UndatumError(f"No tables found in {filename}", context={"file": filename})
     src = report.tables[0]
     table.id = src.id or os.path.basename(filename)
     table.num_records = src.num_records
@@ -156,73 +97,126 @@ def _schema_from_analyzer(
     return table
 
 
-def _schema_columns_from_iterable(filename: str, objects_limit: int, options: dict | None = None):
-    """Sample records via the iterable path and decompose with DuckDB."""
-    from ..common.command_utils import (
-        get_iterable_options,
-        iter_projected_rows,
-        nested_keep_parents,
-        nested_max_depth,
-    )
-    from ..common.s3_iterable import open_path as open_iterable
+def _duckdb_reads(filename: str, filetype: str, compression: str, options: dict) -> bool:
+    """Whether DuckDB can read the file: its format, codec and, for CSV, text encoding."""
+    if compression not in DUCKABLE_CODECS:
+        return False
+    if filetype in DELIMITED_FILES:
+        return duckdb_can_decode(filename, compression, options.get("encoding"))
+    return filetype in DUCKABLE_FILE_TYPES
 
-    options = options or {}
-    flatten_nested = bool(options.get("flatten_nested"))
-    iterableargs = get_iterable_options(options)
-    objects = []
-    iterable = open_iterable(filename, mode="r", iterableargs=iterableargs)
-    try:
-        for item in iter_projected_rows(
-            iterable,
-            flatten_nested,
-            keep_parents=nested_keep_parents(options, False),
-            max_depth=nested_max_depth(options),
-        ):
-            objects.append(item)
-            if len(objects) >= objects_limit:
-                break
-    finally:
-        if hasattr(iterable, "close"):
-            iterable.close()
-    if not objects:
-        return []
-    sampled = table_from_objects(
-        objects,
-        id=os.path.basename(filename),
-        objects_limit=objects_limit,
-        filetype="jsonl",
-        in_memory=flatten_nested,
+
+def _columns_of_records(
+    conn: Any, records: list[dict], filetype: str, flatten_nested: bool
+) -> list[list]:
+    """Field paths and DuckDB types of ``records`` read by the Python engine.
+
+    JSON records get the types DuckDB gives a JSON file and CSV text the shared text rules, so
+    a compressed file has the schema of the uncompressed one. Records of other formats keep the
+    types of their values.
+    """
+    if filetype in ("json", "jsonl") and not flatten_nested:
+        with tempfile.TemporaryDirectory(prefix="undatum-schema-") as folder:
+            path = os.path.join(folder, "records.jsonl")
+            with open(path, "w", encoding="utf8") as stream:
+                for record in records:
+                    stream.write(json.dumps(record, default=str) + "\n")
+            return duckdb_decompose(path, filetype="jsonl", limit=len(records), conn=conn)
+
+    from ..common.field_types import apply_text_types
+    from ..io.arrow import records_table
+
+    frame = records_table(records, mixed_as_text=True)
+    columns = duckdb_decompose(frame=frame, limit=len(records), conn=conn)
+    if filetype in DELIMITED_FILES and columns:
+        conn.register("undatum_records", frame)
+        apply_text_types(conn, "undatum_records", columns)
+        conn.unregister("undatum_records")
+    return columns
+
+
+def _schema_with_python(
+    conn: Any, filename: str, filetype: str, objects_limit: int, options: dict
+) -> tuple[list[list], int]:
+    """Fields and record count of a file read by the Python engine.
+
+    The fields come from the first ``objects_limit`` records; the count covers the whole file
+    (-1 when the rest cannot be read).
+
+    Raises:
+        UndatumError: The file cannot be read.
+        ImportError: The file's codec needs a package that is not installed.
+    """
+    source = RowSource(
+        filename, {**options, "keep_nested_parents": nested_keep_parents(options, False)}
     )
-    return [[field.name, field.ftype, field.is_array] for field in sampled.fields]
+    records: list[dict] = []
+    complete = True
+    try:
+        for row in source:
+            if len(records) >= objects_limit:
+                complete = False
+                break
+            records.append(row if isinstance(row, dict) else {"value": row})
+    except (UndatumError, ImportError):
+        raise
+    except Exception as e:  # each format and codec raises its own errors
+        raise UndatumError(
+            f"Cannot read {filename}: {cli_guidance(str(e))}", context={"file": filename}
+        ) from e
+    if not records:
+        return [], 0
+    columns = _columns_of_records(conn, records, filetype, bool(options.get("flatten_nested")))
+    if not columns and any(records):
+        raise UndatumError(f"No fields found in {filename}", context={"file": filename})
+    if complete:
+        return columns, len(records)
+
+    from .counter import count_records
+
+    records.clear()  # free the sample; one thread also keeps DuckDB's memory low
+    # Flattening keeps the number of records; the sample's errors are already logged.
+    counted = {**options, "flatten_nested": False, "error_log": None, "duckdb_threads": 1}
+    try:
+        return columns, count_records(filename, counted)
+    except Exception as e:  # noqa: BLE001 - the fields are useful without the count
+        logger.warning(f"Could not count records: {e}")
+        return columns, -1
 
 
 def build_schema(
     filename: str,
     objects_limit: int = 100000,
-    engine: str = "auto",
+    engine: str | None = "auto",
     filetype: str = None,
     compression: str = None,
     options: dict = None,
 ):
     """Build schema from file by analyzing sample of objects.
 
+    Files DuckDB cannot read (other formats, codecs such as bz2, CSV that is not UTF-8) are read
+    by the Python engine.
+
     Args:
         filename: Path to input file
         objects_limit: Maximum number of objects to analyze
-        engine: Processing engine ('auto', 'duckdb', or 'iterable')
+        engine: Processing engine ('auto', 'duckdb' or 'python'); None means 'auto'
         filetype: Override file type detection
         compression: Override compression detection
         options: Optional command options (table, flatten_nested, start_page).
 
     Returns:
         TableSchema object with schema information
+
+    Raises:
+        UndatumError: The file does not exist, cannot be read, or not with ``engine='duckdb'``.
+        ImportError: The file's codec needs a package that is not installed.
     """
     options = options or {}
-    if options.get("engine"):
-        engine = get_option(options, "engine")
+    engine = validate_engine(options.get("engine") or engine)
     flatten_nested = bool(options.get("flatten_nested"))
     if flatten_nested:
-        engine = "iterable"
+        engine = "python"
     table = TableSchema(id=os.path.basename(filename))
 
     # Validate file exists and is readable
@@ -274,56 +268,60 @@ def build_schema(
             return _schema_from_analyzer(filename, filetype, objects_limit, table)
 
         # Determine engine
+        requested = engine
         if engine == "auto":
-            if (
-                filetype in DUCKABLE_FILE_TYPES
-                and compression in DUCKABLE_CODECS
-                and (
-                    filetype not in ("csv", "tsv")
-                    or duckdb_can_decode(filename, compression, options.get("encoding"))
-                )
-            ):
-                engine = "duckdb"
-            else:
-                engine = "iterable"
+            readable = _duckdb_reads(filename, filetype, compression, options)
+            engine = "duckdb" if readable else "python"
+        elif engine == "duckdb" and compression not in DUCKABLE_CODECS:
+            # DuckDB would take the compressed bytes for text
+            raise UndatumError(
+                f"DuckDB cannot read {compression} files such as {filename}. "
+                "Use --engine auto or python.",
+                context={"file": filename},
+            )
 
         conn = duckdb_connection(options)
         try:
-            # Count records (only for DuckDB engine)
+            columns_raw: list = []
             if engine == "duckdb":
+                failure = None
                 try:
                     read_expr = None
                     if filetype in ("csv", "tsv"):
-                        read_expr = RowSource(filename, options).duckdb_from()
+                        read_expr = RowSource(filename, options).duckdb_from() or duckdb_read_expr(
+                            filename, "csv", get_iterable_options(options)
+                        )
                     read_expr = read_expr or duckdb_read_expr(
                         filename, filetype, get_iterable_options(options)
                     )
-                    num_records = conn.execute(f"select count(*) from {read_expr}").fetchall()[0][0]
-                    table.num_records = num_records
+                    # One thread: the count takes about 0.1 s more per 1M records, and up to
+                    # 220 MB less memory
+                    count = f"select count(*) from {read_expr}"
+                    with one_thread(conn):
+                        table.num_records = conn.execute(count).fetchall()[0][0]
                 except Exception as e:
-                    logger.warning(f"Could not count records: {e}")
-                    table.num_records = -1
-            else:
-                # For iterable engine, we can't easily count without reading all records
-                table.num_records = -1
-
-            # Getting structure
-            if flatten_nested:
-                columns_raw = _schema_columns_from_iterable(filename, objects_limit, options)
-            elif engine == "duckdb":
+                    failure = e
                 columns_raw = duckdb_decompose(
                     filename, filetype=filetype, path="*", limit=objects_limit, conn=conn
                 )
-            else:
-                logger.debug("schema: inferring the structure of %s with DuckDB", filename)
-                try:
-                    columns_raw = duckdb_decompose(
-                        filename, filetype=filetype, path="*", limit=objects_limit, conn=conn
-                    )
-                except Exception as e:
-                    raise ValueError(
-                        f"Schema extraction failed for {filetype} files: {e}. Try using --engine duckdb or a different file format."
-                    ) from e
+                if failure is None and table.num_records > 0 and not columns_raw:
+                    failure = ValueError("no fields found")
+                if failure is not None and columns_raw:
+                    logger.warning(f"Could not count records: {failure}")
+                elif failure is not None:
+                    if requested == "duckdb":
+                        raise UndatumError(
+                            f"DuckDB cannot read {filename}: {failure}\n"
+                            "Use --engine auto or python.",
+                            context={"file": filename},
+                        ) from failure
+                    logger.info("schema: DuckDB cannot read %s: %s", filename, failure)
+                    engine = "python"
+            if engine == "python":
+                logger.debug("schema: reading %s with iterabledata", filename)
+                columns_raw, table.num_records = _schema_with_python(
+                    conn, filename, filetype, objects_limit, options
+                )
         finally:
             conn.close()
 
@@ -340,11 +338,14 @@ def build_schema(
         table.key = get_schema_key(fieldsnames)
         table.success = True
         return table
+    except (UndatumError, ImportError):
+        raise
     except Exception as e:
-        logger.error(f"Schema extraction failed: {e}")
-        table.success = False
-        table.error = str(e)
-        return table
+        raise UndatumError(
+            f"Schema extraction failed for {filename}: {cli_guidance(str(e))}",
+            context={"file": filename},
+            exit_code=exit_code_for(e),
+        ) from e
 
 
 def _format_number(num):
@@ -599,8 +600,6 @@ def _write_schema_output(table, options, output_stream):
             output_stream.write("\n")
             return
         except Exception as e:
-            from ..common.errors import UndatumError
-
             raise UndatumError(f"Schema conversion to '{schema_format}' failed: {e}") from e
 
     # Default output formats (yaml, json, text)
@@ -787,7 +786,7 @@ class Schemer:
 
         from ..common.cache import cached
 
-        engine = options.get("engine", "auto")
+        engine = get_option(options, "engine")
         table = cached(
             "schema",
             fromfile,
@@ -867,7 +866,7 @@ class Schemer:
                 logger.warning("AI descriptions skipped: %s", str(e).rstrip("."))
                 options["autodoc"] = False
 
-        engine = options.get("engine", "auto")
+        engine = get_option(options, "engine")
         for filename in progress(files, desc="Extracting schemas", unit="files"):
             try:
                 table = build_schema(filename, engine=engine, options=options)
@@ -932,8 +931,6 @@ class Schemer:
                     with open(output_path, "w", encoding="utf8") as f:
                         _write_schema_output(table, options, f)
         if failed:
-            from ..common.errors import UndatumError
-
             details = "\n".join(f"  - {item}" for item in failed[:20])
             raise UndatumError(
                 f"Schema extraction failed for {len(failed)} of {len(files)} files:\n{details}"

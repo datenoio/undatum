@@ -1,12 +1,22 @@
 """Tests for schema command improvements."""
 
+import bz2
+import gzip
+import io
 import json
+import lzma
+import sys
+import zipfile
 from pathlib import Path
 
+import duckdb
 import pytest
 import yaml
+from typer.testing import CliRunner
 
 from undatum.cmds.schemer import Schemer, TableSchema, _write_schema_output, build_schema
+from undatum.common.errors import UndatumError
+from undatum.core import app
 
 # Contents of the sample_csv_file / sample_jsonl_file fixtures (tests/conftest.py).
 SAMPLE_CSV = "id,name,age\n1,Alice,30\n2,Bob,25\n3,Charlie,35\n"
@@ -579,3 +589,176 @@ class TestSchemaValidate:
         assert result.exit_code == 1
         data = json.loads(result.stdout)
         assert data["valid"] is False
+
+
+# --- the default engine, and files DuckDB cannot read
+
+RECORDS = [
+    {"id": i, "name": f"\u0438\u043c\u044f{i}", "score": i / 2, "day": f"2024-01-{i + 1:02d}"}
+    for i in range(5)
+]
+FIELD_TYPES = {"id": "BIGINT", "name": "VARCHAR", "score": "DOUBLE", "day": "DATE"}
+
+
+def _content(fmt: str, encoding: str = "utf8") -> bytes:
+    """RECORDS as the bytes of a CSV, TSV, JSON or JSON Lines file."""
+    if fmt == "jsonl":
+        text = "".join(json.dumps(r, ensure_ascii=False) + "\n" for r in RECORDS)
+    elif fmt == "json":
+        text = json.dumps(RECORDS, ensure_ascii=False)
+    else:
+        lines = [list(RECORDS[0])] + [[str(v) for v in r.values()] for r in RECORDS]
+        text = "".join(("," if fmt == "csv" else "\t").join(line) + "\n" for line in lines)
+    return text.encode(encoding)
+
+
+def _compress(data: bytes, codec: str, name: str) -> bytes:
+    if codec == "bz2":
+        return bz2.compress(data)
+    if codec == "xz":
+        return lzma.compress(data)
+    if codec == "gz":
+        return gzip.compress(data)
+    if codec == "lz4":
+        return pytest.importorskip("lz4.frame").compress(data)
+    buffer = io.BytesIO()
+    with zipfile.ZipFile(buffer, "w") as archive:
+        archive.writestr(name, data)
+    return buffer.getvalue()
+
+
+def _schema_json(path, *args) -> dict:
+    result = CliRunner().invoke(app, ["schema", str(path), "--json", *args])
+    assert result.exit_code == 0, result.output
+    return json.loads(result.stdout)
+
+
+def _types(document: dict) -> dict:
+    return {field["name"]: field["ftype"] for field in document["fields"]}
+
+
+class TestDefaultEngine:
+    """`schema` without --engine is `schema --engine auto`."""
+
+    @pytest.mark.parametrize("fmt", ["csv", "tsv", "json", "jsonl", "parquet"])
+    def test_counts_records(self, tmp_path, fmt):
+        path = tmp_path / f"data.{fmt}"
+        if fmt == "parquet":
+            source = tmp_path / "source.jsonl"
+            source.write_bytes(_content("jsonl"))
+            duckdb.sql(f"COPY (FROM read_json('{source}')) TO '{path}' (FORMAT parquet)")
+        else:
+            path.write_bytes(_content(fmt))
+        document = _schema_json(path)
+        assert document["num_records"] == len(RECORDS)
+        assert _types(document) == FIELD_TYPES
+        assert document == _schema_json(path, "--engine", "auto")
+        assert document == _schema_json(path, "--engine", "python")
+
+    def test_text_output_shows_the_count(self, tmp_path):
+        path = tmp_path / "data.jsonl"
+        path.write_bytes(_content("jsonl"))
+        result = CliRunner().invoke(app, ["schema", str(path)])
+        assert result.exit_code == 0, result.output
+        (line,) = [text for text in result.stdout.splitlines() if "Total records" in text]
+        assert line.split("|")[2].strip() == str(len(RECORDS))
+
+    def test_schema_bulk_counts_records(self, tmp_path):
+        (tmp_path / "data.jsonl").write_bytes(_content("jsonl"))
+        target = tmp_path / "schemas"
+        args = ["schema-bulk", str(tmp_path / "*.jsonl"), "--mode", "perfile", "-O", "json"]
+        result = CliRunner().invoke(app, [*args, "--output", str(target)])
+        assert result.exit_code == 0, result.output
+        document = json.loads((target / "data.jsonl.json").read_text(encoding="utf8"))
+        assert document["num_records"] == len(RECORDS)
+
+    @pytest.mark.parametrize("codec", [None, "gz", "bz2"])
+    def test_windows_1251_csv(self, tmp_path, codec):
+        data = _content("csv", "cp1251")
+        path = tmp_path / ("data.csv" + (f".{codec}" if codec else ""))
+        path.write_bytes(_compress(data, codec, "data.csv") if codec else data)
+        document = _schema_json(path)
+        assert document["num_records"] == len(RECORDS)
+        assert _types(document) == FIELD_TYPES
+        assert document == _schema_json(path, "--engine", "auto")
+
+
+class TestFilesDuckdbCannotRead:
+    """Other codecs and damaged files: the fields from the Python engine, or an error."""
+
+    @pytest.mark.parametrize("codec", ["bz2", "xz", "zip", "lz4"])
+    @pytest.mark.parametrize("fmt", ["csv", "tsv", "json", "jsonl"])
+    def test_same_schema_as_the_uncompressed_file(self, tmp_path, fmt, codec):
+        path = tmp_path / f"data.{fmt}.{codec}"
+        path.write_bytes(_compress(_content(fmt), codec, f"data.{fmt}"))
+        document = _schema_json(path)
+        assert _types(document) == FIELD_TYPES
+        assert document["num_records"] == len(RECORDS)
+
+    @pytest.mark.parametrize("fmt", ["csv", "jsonl"])
+    def test_quote_in_the_file_name(self, tmp_path, fmt):
+        path = tmp_path / f"it's.{fmt}"
+        path.write_bytes(_content(fmt))
+        document = _schema_json(path)
+        assert _types(document) == FIELD_TYPES
+        assert document["num_records"] == len(RECORDS)
+
+    @pytest.mark.parametrize("codec", ["gz", "bz2"])
+    def test_compressed_parquet(self, tmp_path, codec):
+        source = tmp_path / "source.jsonl"
+        source.write_bytes(_content("jsonl"))
+        plain = tmp_path / "data.parquet"
+        duckdb.sql(f"COPY (FROM read_json('{source}')) TO '{plain}' (FORMAT parquet)")
+        path = tmp_path / f"data.parquet.{codec}"
+        path.write_bytes(_compress(plain.read_bytes(), codec, "data.parquet"))
+        document = _schema_json(path)
+        assert _types(document) == FIELD_TYPES
+        assert document["num_records"] == len(RECORDS)
+
+    @pytest.mark.parametrize("flatten_nested", [False, True])
+    def test_counts_past_the_sample(self, tmp_path, flatten_nested):
+        path = tmp_path / "data.jsonl.bz2"
+        path.write_bytes(bz2.compress(_content("jsonl")))
+        table = build_schema(str(path), objects_limit=2, options={"flatten_nested": flatten_nested})
+        assert table.num_records == len(RECORDS)
+        assert table.num_cols == len(FIELD_TYPES)
+
+    def test_empty_file_has_no_fields(self, tmp_path):
+        path = tmp_path / "data.jsonl.bz2"
+        path.write_bytes(bz2.compress(b""))
+        document = _schema_json(path)
+        assert (document["num_records"], document["fields"]) == (0, [])
+
+    @pytest.mark.parametrize("name", ["data.jsonl.bz2", "data.csv.xz", "data.jsonl.gz"])
+    def test_damaged_file_is_an_error(self, tmp_path, name):
+        path = tmp_path / name
+        path.write_bytes(b"\x1f\x8b not compressed data")
+        result = CliRunner().invoke(app, ["schema", str(path), "--json"])
+        assert (result.exit_code, result.stdout) == (1, "")
+        assert f"Cannot read {path}" in json.loads(result.stderr)["error"]["message"]
+
+    def test_missing_codec_package_is_an_error(self, tmp_path, monkeypatch):
+        monkeypatch.setitem(sys.modules, "brotli_file", None)
+        monkeypatch.delitem(sys.modules, "iterable.codecs.brotlicodec", raising=False)
+        path = tmp_path / "data.jsonl.br"
+        path.write_bytes(b"any")
+        result = CliRunner().invoke(app, ["schema", str(path), "--json"])
+        assert (result.exit_code, result.stdout) == (2, "")
+        assert "brotli_file" in result.stderr
+
+    @pytest.mark.parametrize("fmt", ["csv", "jsonl"])
+    def test_engine_duckdb_is_refused(self, tmp_path, fmt):
+        path = tmp_path / f"data.{fmt}.bz2"
+        path.write_bytes(bz2.compress(_content(fmt)))
+        with pytest.raises(UndatumError, match="DuckDB cannot read bz2") as caught:
+            build_schema(str(path), engine="duckdb")
+        assert caught.value.exit_code == 1
+
+    def test_schema_bulk_reports_the_file(self, tmp_path):
+        (tmp_path / "good.jsonl.bz2").write_bytes(bz2.compress(_content("jsonl")))
+        (tmp_path / "bad.jsonl.bz2").write_bytes(b"not bz2")
+        result = CliRunner().invoke(app, ["schema-bulk", str(tmp_path / "*.bz2")])
+        assert "Total schemas 1, files 2" in result.stdout
+        assert isinstance(result.exception, UndatumError)
+        assert "bad.jsonl.bz2" in str(result.exception)
+        assert "good.jsonl.bz2" not in str(result.exception)

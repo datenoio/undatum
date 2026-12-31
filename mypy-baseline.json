@@ -35,7 +35,7 @@
   "undatum/cmds/pipeline_templates.py": 3,
   "undatum/cmds/plotter.py": 2,
   "undatum/cmds/sampler.py": 1,
-  "undatum/cmds/schemer.py": 15,
+  "undatum/cmds/schemer.py": 14,
   "undatum/cmds/selector.py": 5,
   "undatum/cmds/sql.py": 3,
   "undatum/cmds/statistics/__init__.py": 1,
