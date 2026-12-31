@@ -58,7 +58,10 @@ not announced a fix ([Trail of Bits write-up](https://blog.trailofbits.com/2026/
 
 - JSON and JSON Lines files written by the Python engine: iterabledata encodes with orjson
   when it is installed, and undatum installs it. DuckDB writes the file itself when it runs
-  the command (`undatum convert data.csv out.jsonl`), without orjson;
+  the command (`undatum convert data.csv out.jsonl`), without orjson. When `convert` starts in
+  DuckDB but the values need the Python engine, it writes them with Python's `json` module, so
+  a crafted input cannot choose orjson that way. `convert --engine python`, and inputs or
+  options DuckDB does not handle, still use orjson;
 - JSON Lines output of `sql`, `db query` and `apply`;
 - keys and records that `dedup`, `sort`, `reverse` and `fill --strategy backward` hold or
   write to temporary files.

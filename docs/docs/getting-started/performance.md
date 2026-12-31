@@ -82,8 +82,9 @@ Details:
   does; in a JSON array DuckDB puts every record on its own line. NaN and infinities become
   `null`. Columns with times, mixed values, or nested timestamps, decimals or binary values, and
   files with a control character such as `ESC` or a double below 1e-4 or from 1e16 on, are
-  converted by the Python engine, also with `--engine duckdb` (1M rows: 2.3-5.1 s, against 0.8 s
-  with `COPY`).
+  converted by the Python engine, also with `--engine duckdb` (1M rows: 3.3-4.6 s, against 0.8 s
+  with `COPY`). It then encodes with Python's `json` module, not orjson (see `SECURITY.md`),
+  which writes doubles below 1e-4 as `1e-05` where `--engine python` writes `0.00001`.
 - Row commands, `sort`, `sample` and `join` write CSV, JSON Lines and Parquet files with one
   `COPY` when its values are the Python writer's; JSON Lines are byte for byte the same (1M rows:
   `rename` 1.2 s instead of 2.6 s). Timestamps, times, decimals, 32-bit floats, UUIDs, binary

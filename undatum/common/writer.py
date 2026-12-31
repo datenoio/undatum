@@ -13,7 +13,8 @@ import itertools
 import logging
 import os
 import tempfile
-from collections.abc import Callable, Iterable
+from collections.abc import Callable, Iterable, Iterator
+from contextlib import contextmanager
 from typing import Any
 
 from .errors import FormatError
@@ -734,6 +735,27 @@ def json_lines_copy_query(conn: Any, query: str, *, from_json: bool = False) -> 
             return None
         columns.append(quoted if value == quoted else f"{value} AS {quoted}")
     return f"SELECT {', '.join(columns)} FROM ({query})"
+
+
+@contextmanager
+def stdlib_json_encoder() -> Iterator[None]:
+    """Writers iterabledata opens in this block encode JSON with Python's ``json`` module.
+
+    orjson's ``dumps()`` has memory errors that a crafted record can reach and no fixed release
+    (see ``SECURITY.md``). The text is the same except for doubles below 1e-4 (``1e-05`` where
+    orjson writes ``0.00001``). A writer takes its encoder when it is opened, so the block need
+    not cover the writing.
+    """
+    from iterable.helpers import jsonbackend
+
+    if jsonbackend.backends()["encode"] != "orjson":
+        yield
+        return
+    jsonbackend.configure("stdlib")
+    try:
+        yield
+    finally:
+        jsonbackend.configure("auto")  # orjson was selected, which only "auto" does
 
 
 def duckdb_copy_options(path: str) -> str | None:
