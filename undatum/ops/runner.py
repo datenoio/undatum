@@ -210,15 +210,16 @@ def _run_sql(
         return None
 
 
-_COPY_FORMATS = ("csv", "parquet")
+_COPY_FORMATS = ("csv", "jsonl", "parquet")
 
 
 def write_query(conn: Any, query: str, output: str | None, format_out: str | None = None) -> int:
     """Write the result of a DuckDB ``query`` to ``output`` (or stdout) in batches.
 
-    CSV and Parquet files are written with ``COPY`` (returns ``-1``: count not reported)
-    when DuckDB writes the same values as the Python writer (see
-    :func:`~undatum.common.writer.duckdb_copy_keeps_values`); other outputs are fetched in
+    CSV, JSON Lines and Parquet files are written with ``COPY`` (returns ``-1``: count not
+    reported) when DuckDB writes the same values as the Python writer (see
+    :func:`~undatum.common.writer.duckdb_copy_keeps_values`), for JSON Lines the same text
+    (:func:`~undatum.common.writer.json_lines_copy_query`); other outputs are fetched in
     batches and written by the Python writer.
     """
     from ..common.writer import (
@@ -230,8 +231,9 @@ def write_query(conn: Any, query: str, output: str | None, format_out: str | Non
     if output and "://" not in output:
         fmt = resolve_output_format(output, format_out)
         native = resolve_output_format(output) if format_out else fmt
-        # COPY is used for CSV and Parquet; JSON goes through the Python writer, so its text
-        # is the iterabledata writer's on both engines.
+        # JSON arrays go through the Python writer: COPY puts each record on its own line,
+        # iterabledata writes one line. The input format does not matter here, since both
+        # writers get the values DuckDB read.
         if fmt == native and fmt in _COPY_FORMATS:
             described = conn.sql(f"DESCRIBE {query}").fetchall()
             if duckdb_copy_keeps_values((row[1] for row in described), fmt) and (

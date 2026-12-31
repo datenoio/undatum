@@ -15,6 +15,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Changed
 
+- **Row operations write JSON Lines with DuckDB `COPY`** — `rename`, `fill`, `replace`, `search`, `head`, `slice`, `select`, `--where`/`--add`, `dedup`, `sort`, `sample`, `join` and SDK plans that run in DuckDB write `.jsonl` and `.ndjson` files (plain, `.gz`, `.zst`) with one `COPY` instead of fetching the records into Python. The files are byte for byte the ones the Python writer writes. On 1M JSON Lines rows `rename` takes 1.2 s and 132 MB instead of 2.6 s and 239 MB, `select` of two fields 0.65 s instead of 1.4 s, and `sort` 0.5 s instead of 2.2 s (with more memory: 1,045 MB instead of 657 MB). Columns with timestamps, times, decimals, 32-bit floats, UUIDs, binary or mixed values keep the Python writer, and so does a file with a value DuckDB writes as other text (control characters such as `ESC`, doubles below 1e-4 or from 1e16 on); if that value comes late in the file, the command takes up to a third longer than before. JSON arrays (`.json`) keep the Python writer, because DuckDB lays them out differently.
 - **CI tests the newest typer** — the `newest-typer` job runs the tests and regenerates the CLI reference with the locked dependencies except typer, which it upgrades to the newest version `pyproject.toml` allows, so a typer release that breaks undatum fails CI instead of new installs.
 
 ### Fixed
