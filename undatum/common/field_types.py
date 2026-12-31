@@ -13,6 +13,9 @@ day-first dates (``31.12.2020``, ``31/12/2020``, ``31-12-2020``, ``2020/12/31``)
 
 from __future__ import annotations
 
+import decimal
+import os
+import tempfile
 from typing import Any
 
 MIN_TYPED_SHARE = 0.95
@@ -224,12 +227,88 @@ def infer_value_types(
         conn.close()
 
 
+def value_kind(value: Any) -> str:
+    """The normalized type of a Python value as DuckDB types it in JSON (``null`` for ``None``)."""
+    if value is None:
+        return "null"
+    if isinstance(value, str):
+        return "string"
+    if isinstance(value, bool):
+        return "boolean"
+    if isinstance(value, int):
+        return "integer" if -(2**63) <= value < 2**64 else "number"
+    if isinstance(value, (float, decimal.Decimal)):
+        return "number"
+    if isinstance(value, dict):
+        return "object"
+    return "array" if isinstance(value, (list, tuple)) else "string"
+
+
+# Distinct strings of a field that are checked for dates before all of them are.
+_DATE_PROBE = 1_000
+
+
+def infer_json_types(
+    values: dict[str, dict[Any, int]], kinds: dict[str, set[str]]
+) -> dict[str, str]:
+    """Types of fields of JSON records undatum reads itself, as DuckDB types them.
+
+    A field keeps the type of its values: numbers in strings (``"12"``) stay strings, and a
+    field of several types is an ``object`` (raw JSON). Strings are dates when DuckDB's JSON
+    reader takes all of them for dates.
+
+    Args:
+        values: Field -> {value: number of records}.
+        kinds: Field -> :func:`value_kind` of its values.
+
+    Returns:
+        Field -> normalized type.
+    """
+    import duckdb
+
+    types = {}
+    with duckdb.connect() as conn, tempfile.TemporaryDirectory(prefix="undatum-") as folder:
+        path = os.path.join(folder, "values.jsonl")
+        for field, found in kinds.items():
+            present = found - {"null"}
+            if present == {"string"}:
+                texts = [str(value) for value in values[field] if value is not None]
+                kind = _json_text_type(conn, path, texts[:_DATE_PROBE])
+                if kind != "string" and len(texts) > _DATE_PROBE:
+                    kind = _json_text_type(conn, path, texts)
+                types[field] = kind
+            elif len(present) <= 1:
+                types[field] = next(iter(present), "null")
+            else:
+                types[field] = "number" if present == {"integer", "number"} else "object"
+    return types
+
+
+def _json_text_type(conn: Any, path: str, texts: list[str]) -> str:
+    """The type DuckDB's JSON reader gives a field with these strings; ``path`` is overwritten."""
+    import duckdb
+    import pyarrow as pa
+
+    try:
+        conn.register("__texts", pa.table({"v": pa.array(texts, type=pa.string())}))
+        conn.execute(f"COPY __texts TO {literal(path)} (FORMAT json)")
+        conn.unregister("__texts")
+        row = conn.execute(
+            f"DESCRIBE SELECT v FROM read_json({literal(path)}, "
+            "format='newline_delimited', sample_size=-1)"
+        ).fetchall()[0]
+    except (duckdb.Error, pa.ArrowException, UnicodeError):  # not text DuckDB can hold
+        return "string"
+    return normalize_type(str(row[1]))
+
+
 def column_types(
     conn: Any,
     relation: str,
     *,
     text_values: bool,
     codes: set[str] | None = None,
+    raw_json: dict[str, str] | None = None,
 ) -> dict[str, str]:
     """Normalized types of the fields of ``relation``, struct members as dotted paths.
 
@@ -239,6 +318,8 @@ def column_types(
         text_values: The text columns hold values read as text (CSV), which are typed with
             :func:`infer_text_types`; otherwise text columns are strings.
         codes: Filled with the columns of digit strings with leading zeros.
+        raw_json: Filled with the DuckDB types of the fields that hold ``MAP`` or ``JSON``
+            values, whose members are not listed.
 
     Returns:
         Field path -> normalized type, in column order.
@@ -256,6 +337,8 @@ def column_types(
                 types[path] = "string"  # replaced by the inferred type below
             else:
                 types[path] = normalize_type(kind)
+                if raw_json is not None and kind.startswith(("MAP", "JSON")):
+                    raw_json[path] = kind
             if kind.startswith("STRUCT"):
                 describe([*parents, name])
 
