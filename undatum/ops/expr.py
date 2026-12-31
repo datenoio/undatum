@@ -34,7 +34,6 @@ from ..common.field_types import (
     infer_text_types,
     value_sql,
 )
-from ..common.json_columns import is_json_array
 from .base import Operation, Streaming, quote, register
 
 BATCH_ROWS = 10_000
@@ -299,7 +298,7 @@ def _json_matches(rows: Any, cfg: WhereConfig) -> Iterator[dict[str, Any]] | Non
 
     DuckDB sees every field and nested value of the file with one type; the records keep their
     own fields and values. ``None`` when ``rows`` is no JSON file, or DuckDB does not see the
-    records the Python reader does.
+    records the Python reader does (a ``.json`` file that holds one object).
     """
     from ..common.duckdb_config import duckdb_connection
     from ..io import RowSource
@@ -312,7 +311,7 @@ def _json_matches(rows: Any, cfg: WhereConfig) -> Iterator[dict[str, Any]] | Non
     try:
         conn.execute("SET threads = 1")  # results come in input order
         relation = rows.duckdb_relation(conn, shape="typed")
-        if relation is None or (rows.format_id == "json" and not is_json_array(conn, rows.path)):
+        if relation is None:
             conn.close()
             return None
         described = conn.execute(f"DESCRIBE SELECT * FROM {relation}").fetchall()

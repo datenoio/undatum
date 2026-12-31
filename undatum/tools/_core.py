@@ -115,10 +115,14 @@ def query_sql(path: str, query: str, limit: int = 1000, **options: Any) -> dict[
         return tool_error(str(exc), code="duckdb_unavailable")
 
     try:
+        from ..common.json_layout import create_json_table, holds_json_object
         from .sandbox import restrict_duckdb
 
-        escaped = path.replace("'", "''")
-        conn.execute(f"CREATE VIEW \"data\" AS SELECT * FROM '{escaped}'")
+        if holds_json_object(path):
+            create_json_table(conn, "data", path)
+        else:
+            escaped = path.replace("'", "''")
+            conn.execute(f"CREATE VIEW \"data\" AS SELECT * FROM '{escaped}'")
         # Agent SQL may only read files inside the sandbox root.
         restrict_duckdb(conn)
         result = conn.execute(query)

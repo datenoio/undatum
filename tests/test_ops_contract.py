@@ -455,3 +455,71 @@ def test_head_scans_only_the_records_it_reads(tmp_path, caplog):
         run("head", HeadConfig(limit=3), open_source(str(source)), str(out))
     assert any("head: DuckDB engine" in message for message in caplog.messages)
     assert _read_output(out) == records[:3]
+
+
+# ``.json`` files on which the two readers disagree without undatum's help: DuckDB gives an
+# object at the root as one record, and only DuckDB reads JSON Lines.
+ITEMS = [{"id": 1, "name": "a", "tags": ["t"]}, {"id": 2, "name": None, "tags": []}]
+IRREGULAR_ITEMS = [{"id": 1, "name": "a"}, {"id": "x"}]
+PARENTS = [{"id": 1, "items": [{"k": 1}]}, {"id": 2, "items": [{"k": 2}]}]
+JSON_FILES = {
+    "object": (json.dumps({"total": 2, "items": ITEMS}), ITEMS),
+    "indented_object": (json.dumps({"total": 2, "items": ITEMS}, indent=2), ITEMS),
+    "longest_list": (json.dumps({"links": [{"to": 1}], "items": ITEMS}), ITEMS),
+    "irregular_object": (json.dumps({"items": IRREGULAR_ITEMS}), IRREGULAR_ITEMS),
+    "object_without_records": ('{"id": 1, "tags": ["a", "b"]}', [{"id": 1, "tags": ["a", "b"]}]),
+    "lines": ("\n".join(map(json.dumps, ITEMS)), ITEMS),
+    "irregular_lines": ("\n".join(map(json.dumps, IRREGULAR_ITEMS)) + "\n", IRREGULAR_ITEMS),
+    "lines_with_lists": ("\n".join(map(json.dumps, PARENTS)), PARENTS),
+}
+
+
+@pytest.mark.parametrize("engine", ["auto", "duckdb", "python"])
+@pytest.mark.parametrize("name", sorted(JSON_FILES))
+def test_engines_find_the_same_records_in_json_files(tmp_path, caplog, name, engine):
+    text, records = JSON_FILES[name]
+    source = tmp_path / "in.json"
+    source.write_text(text, encoding="utf8")
+    for operation, cfg, expected in [
+        ("rename", RenameConfig(mapping={"id": "key"}), None),
+        ("head", HeadConfig(limit=1), records[:1]),
+        ("slice", SliceConfig(start=1), records[1:]),
+        ("where", WhereConfig(where="1 = 1"), records),
+        ("dedup", DedupConfig(), records),
+        ("reverse", ReverseConfig(), records[::-1]),
+    ]:
+        if expected is None:
+            expected = [{"key" if k == "id" else k: v for k, v in r.items()} for r in records]
+        out = tmp_path / f"{operation}.jsonl"
+        with caplog.at_level("WARNING", logger="undatum"):
+            run(operation, cfg, open_source(str(source)), str(out), engine=engine)
+        assert repr(_read_output(out)) == repr(expected), operation
+    assert not caplog.messages  # the engine is chosen before anything fails
+
+
+@pytest.mark.parametrize(
+    "text", ['{"a": 1},\n{"a": 2}\n', '{"items": [{"a": 1}', '{"a": 1}\n{"a":']
+)
+def test_engines_report_the_same_error_for_broken_json(tmp_path, text):
+    source = tmp_path / "in.json"
+    source.write_text(text, encoding="utf8")
+    errors = set()
+    for engine in ("auto", "duckdb", "python"):
+        with pytest.raises(Exception, match="Failed to parse json") as caught:
+            run(
+                "rename",
+                RenameConfig(),
+                open_source(str(source)),
+                str(tmp_path / "o.jsonl"),
+                engine=engine,
+            )
+        errors.add(str(caught.value))
+    assert len(errors) == 1
+
+
+def test_json_lines_in_a_json_file_use_duckdb(tmp_path, caplog):
+    source = tmp_path / "in.json"
+    source.write_text(JSON_FILES["lines"][0], encoding="utf8")
+    with caplog.at_level("DEBUG", logger="undatum.ops.runner"):
+        run("rename", RenameConfig(), open_source(str(source)), str(tmp_path / "o.jsonl"))
+    assert any("rename: DuckDB engine" in message for message in caplog.messages)

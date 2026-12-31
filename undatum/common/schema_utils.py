@@ -11,6 +11,7 @@ from typing import Any
 import duckdb
 
 from .command_utils import duckdb_csv_text_expr, duckdb_read_csv_expr
+from .json_layout import json_layout, json_lines_copy
 
 # DuckDB type → Frictionless Table Schema type (shared by packager and schemer).
 DUCKDB_FRICTIONLESS_TYPE_MAP = {
@@ -166,6 +167,20 @@ def duckdb_decompose(
     """
     if filename is None and frame is None:
         raise ValueError("Either filename or frame must be provided")
+    if filetype == "json" and filename is not None and json_layout(filename) == "object":
+        with json_lines_copy(filename) as copy:
+            return duckdb_decompose(
+                copy,
+                filetype="jsonl",
+                path=path,
+                limit=limit,
+                recursive=recursive,
+                root=root,
+                ignore_errors=ignore_errors,
+                use_summarize=use_summarize,
+                conn=conn,
+                text_types=text_types,
+            )
     if conn is None and filename is not None:
         # A configured connection: it finds the installed extensions and does not download any
         from .duckdb_config import create_duckdb_connection
