@@ -83,8 +83,7 @@ Details:
   `null`. Columns with times, mixed values, or nested timestamps, decimals or binary values, and
   files with a control character such as `ESC` or a double below 1e-4 or from 1e16 on, are
   converted by the Python engine, also with `--engine duckdb` (1M rows: 3.3-4.6 s, against 0.8 s
-  with `COPY`). It then encodes with Python's `json` module, not orjson (see `SECURITY.md`),
-  which writes doubles below 1e-4 as `1e-05` where `--engine python` writes `0.00001`.
+  with `COPY`).
 - Row commands, `sort`, `sample` and `join` write CSV, JSON Lines and Parquet files with one
   `COPY` when its values are the Python writer's; JSON Lines are byte for byte the same (1M rows:
   `rename` 1.2 s instead of 2.6 s). Timestamps, times, decimals, 32-bit floats, UUIDs, binary
@@ -103,8 +102,7 @@ Details:
   the Python engine when the output is JSON, JSON Lines or another format that keeps each
   record's own fields: a DuckDB table would write `null` for a missing key and text for mixed
   values. That takes longer (1M records with a missing key: `rename` 4.1 s instead of 1.3 s
-  without). It encodes with Python's `json` module here too, not orjson, which accounts for
-  0.6-1.1 s of that (2.8 s for `sort`). For CSV (missing keys) and Parquet DuckDB runs: missing keys are empty or null, and a
+  without). For CSV (missing keys) and Parquet DuckDB runs: missing keys are empty or null, and a
   Parquet column of mixed values is JSON text.
 - ORC and Arrow inputs are read stripe by stripe or batch by batch, so peak memory grows with
   the stripe size (about 400-470 MB for row commands on 1M rows).

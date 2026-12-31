@@ -9,7 +9,6 @@ from typing import Any
 
 from ..common.engine_selector import validate_engine
 from ..common.json_columns import Shape, output_shape
-from ..common.json_encoder import DeclinedByDuckDB, without_orjson
 from ..common.late_fields import Columns
 from ..io import RowSource, open_sink, sink_format
 from .base import REGISTRY, Operation
@@ -94,21 +93,16 @@ def run_steps(
     """
     resolved = [(get_operation(op) if isinstance(op, str) else op, cfg) for op, cfg in steps]
     engine = validate_engine(engine)
-    names = " | ".join(op.name for op, _ in resolved)
-    declined = False
     if engine != "python":
-        try:
-            written = _run_sql(resolved, source, output, format_out, required=engine == "duckdb")
-        except DeclinedByDuckDB as exc:
-            log = logger.info if engine == "duckdb" else logger.debug
-            log("%s: %s; using the Python engine", names, exc)
-            declined = True
-        else:
-            if written is not None:
-                return written
+        written = _run_sql(resolved, source, output, format_out, required=engine == "duckdb")
+        if written is not None:
+            return written
+    names = " | ".join(op.name for op, _ in resolved)
     logger.debug("%s: Python engine", names)
     # The source itself (not an iterator) so two-pass operations can read it again.
     rows: Any = source
+    for op, cfg in resolved:
+        rows = op.apply(rows, cfg)
 
     def columns() -> list[str] | None:
         names: list[str] | None = list(source.fields)
@@ -116,12 +110,9 @@ def run_steps(
             names = op.columns(names, cfg) if names is not None else None
         return names
 
-    with without_orjson(declined):
-        for op, cfg in resolved:
-            rows = op.apply(rows, cfg)
-        return write_rows(
-            iter(rows), output, format_out=format_out, fieldnames=fieldnames, columns=columns
-        )
+    return write_rows(
+        iter(rows), output, format_out=format_out, fieldnames=fieldnames, columns=columns
+    )
 
 
 def compose_sql(
@@ -215,11 +206,7 @@ def _run_sql(
     *,
     required: bool,
 ) -> int | None:
-    """Run ``steps`` in DuckDB; return the record count, or ``None`` to use Python.
-
-    Raises:
-        DeclinedByDuckDB: To use Python because of the values of the input.
-    """
+    """Run ``steps`` in DuckDB; return the record count, or ``None`` to use Python."""
     names = " | ".join(op.name for op, _ in steps)
     if not source.duckdb_readable():
         if required:
@@ -245,7 +232,12 @@ def _run_sql(
             shape, rows = json_shape(steps, sink_format(output, format_out))
             relation = source.duckdb_relation(conn, shape=shape, rows=rows)
             if relation is None:
-                raise DeclinedByDuckDB("DuckDB cannot keep every value of the input")
+                if required:
+                    logger.info(
+                        "%s: DuckDB cannot keep every value of the input; using the Python engine",
+                        names,
+                    )
+                return None
             query = compose_sql(conn, relation, steps, bounded=not required)
             if query is None:
                 if required:

@@ -19,7 +19,6 @@ from ..common.errors import (
 )
 from ..common.external_sort import DEFAULT_RUN_SIZE, external_merge_sort
 from ..common.json_columns import output_shape
-from ..common.json_encoder import without_orjson
 from ..common.late_fields import track_fields
 from ..common.path_utils import validate_file_path
 from ..common.s3_iterable import open_path as open_iterable
@@ -103,7 +102,11 @@ class Sorter:
         detected_engine = force_iterable_if_table(options, detected_engine)
         detected_engine = engine_for_arrow(detected_engine, engine, RowSource(fromfile, options))
 
-        declined = False
+        # Initialize items for output handling
+        items = []
+        # CSV columns keep the order of the input, as in DuckDB, not of the sorted records
+        fields: dict[str, None] = {}
+
         if detected_engine == "duckdb":
             try:
                 # Get DuckDB configuration from options
@@ -135,76 +138,68 @@ class Sorter:
                     logger.info("sort: completed using DuckDB")
                     return
                 conn.close()
-                declined = True
                 logger.info("sort: DuckDB cannot keep every value of %s", fromfile)
             except Exception as e:
                 logger.warning(f"DuckDB sort failed, falling back to iterable: {e}")
+            detected_engine = "iterable"
 
-        with without_orjson(declined):
-            _sort_in_python(
-                fromfile, to_file, options, iterableargs, sort_fields, numeric_set, descending
-            )
+        if detected_engine == "iterable":
+            reverse = descending
 
+            def key_fn(x):
+                return _get_sort_key(x, sort_fields, numeric_set)
 
-def _sort_in_python(
-    fromfile, to_file, options, iterableargs, sort_fields, numeric_set, reverse
-) -> None:
-    """Sort with the Python reader: in memory, or with an external merge sort when large."""
-    # CSV columns keep the order of the input, as in DuckDB, not of the sorted records
-    fields: dict[str, None] = {}
+            low_memory = bool(get_option(options, "low_memory"))
+            run_size = int(get_option(options, "run_size") or DEFAULT_RUN_SIZE)
+            temp_dir = get_option(options, "temp_dir") or get_option(options, "duckdb_temp_dir")
 
-    def key_fn(x):
-        return _get_sort_key(x, sort_fields, numeric_set)
+            iterable = open_iterable(fromfile, mode="r", iterableargs=iterableargs)
+            try:
+                records = track_fields(iter_command_rows(iterable, options), fields)
+                if low_memory:
+                    logger.info(
+                        "sort: using external merge sort (--low-memory, run_size=%s)", run_size
+                    )
+                    sorted_iter = external_merge_sort(
+                        records,
+                        key_fn,
+                        reverse=reverse,
+                        run_size=run_size,
+                        temp_dir=temp_dir,
+                    )
+                    _write_sorted_stream(sorted_iter, to_file, fields)
+                    return
 
-    low_memory = bool(get_option(options, "low_memory"))
-    run_size = int(get_option(options, "run_size") or DEFAULT_RUN_SIZE)
-    temp_dir = get_option(options, "temp_dir") or get_option(options, "duckdb_temp_dir")
+                buffered = []
+                for item in records:
+                    buffered.append(item)
+                    if len(buffered) > EXTERNAL_SORT_THRESHOLD:
+                        logger.info(
+                            "sort: exceeded %d records, using external merge sort",
+                            EXTERNAL_SORT_THRESHOLD,
+                        )
 
-    iterable = open_iterable(fromfile, mode="r", iterableargs=iterableargs)
-    try:
-        records = track_fields(iter_command_rows(iterable, options), fields)
-        if low_memory:
-            logger.info("sort: using external merge sort (--low-memory, run_size=%s)", run_size)
-            sorted_iter = external_merge_sort(
-                records,
-                key_fn,
-                reverse=reverse,
-                run_size=run_size,
-                temp_dir=temp_dir,
-            )
-            _write_sorted_stream(sorted_iter, to_file, fields)
-            return
+                        def _record_stream(first=buffered, rest=records):
+                            yield from first
+                            yield from rest
 
-        buffered = []
-        for item in records:
-            buffered.append(item)
-            if len(buffered) > EXTERNAL_SORT_THRESHOLD:
-                logger.info(
-                    "sort: exceeded %d records, using external merge sort",
-                    EXTERNAL_SORT_THRESHOLD,
-                )
+                        sorted_iter = external_merge_sort(
+                            _record_stream(),
+                            key_fn,
+                            reverse=reverse,
+                            run_size=run_size,
+                            temp_dir=temp_dir,
+                        )
+                        _write_sorted_stream(sorted_iter, to_file, fields)
+                        return
 
-                def _record_stream(first=buffered, rest=records):
-                    yield from first
-                    yield from rest
+                buffered.sort(key=key_fn, reverse=reverse)
+                items = buffered
+                logger.debug("sort: sorted %d records in memory", len(items))
+            finally:
+                iterable.close()
 
-                sorted_iter = external_merge_sort(
-                    _record_stream(),
-                    key_fn,
-                    reverse=reverse,
-                    run_size=run_size,
-                    temp_dir=temp_dir,
-                )
-                _write_sorted_stream(sorted_iter, to_file, fields)
-                return
-
-        buffered.sort(key=key_fn, reverse=reverse)
-        items = buffered
-        logger.debug("sort: sorted %d records in memory", len(items))
-    finally:
-        iterable.close()
-
-    emit_records(items, to_file, columns=lambda: list(fields))
+        emit_records(items, to_file, columns=lambda: list(fields))
 
 
 def _write_sorted_stream(sorted_iter, to_file, fields):

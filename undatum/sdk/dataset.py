@@ -27,7 +27,6 @@ from typing import TYPE_CHECKING, Any, TypeVar, cast
 
 from ..common.engine_selector import validate_engine
 from ..common.errors import DependencyError, UndatumError
-from ..common.json_encoder import DeclinedByDuckDB, without_orjson
 from ..io import RowSource, side_options, sink_format
 from ..ops import (
     CatConfig,
@@ -271,10 +270,6 @@ class Dataset:
             columns: The only columns ``fetch`` uses, when the plan has no steps (an Arrow
                 reader then reads only them).
             format_out: Format ``fetch`` writes the records in (``matches=None``).
-
-        Raises:
-            DeclinedByDuckDB: With ``matches=None``, to use Python because of the values of
-                the input.
         """
         options = {**self._spec.options, **(extra or {})}
         engine = validate_engine(options.get("engine"))
@@ -306,8 +301,6 @@ class Dataset:
             relation = source.duckdb_relation(
                 conn, None if steps else columns, shape=shape, rows=rows
             )
-            if relation is None and matches is None:
-                raise DeclinedByDuckDB("DuckDB cannot keep every value of the input")
             if relation is not None and matches is not None:
                 relation = _python_relation(conn, relation, source, matches)
             query = (
@@ -384,18 +377,13 @@ class Dataset:
 
             Converter().convert(self._spec.path, path, {**self._spec.options, **options})
             return
-        declined = False
-        try:
-            written = self._sql(
-                lambda conn, query: write_query(conn, query, path, format_out),
-                matches=None,
-                format_out=sink_format(path, format_out),
-            )
-        except DeclinedByDuckDB:
-            written, declined = None, True
+        written = self._sql(
+            lambda conn, query: write_query(conn, query, path, format_out),
+            matches=None,
+            format_out=sink_format(path, format_out),
+        )
         if written is None:
-            with without_orjson(declined):
-                write_rows(self._rows(), path, format_out=format_out)
+            write_rows(self._rows(), path, format_out=format_out)
 
     def close(self) -> None:
         """Release resources (kept for compatibility; plans create no temporary files)."""

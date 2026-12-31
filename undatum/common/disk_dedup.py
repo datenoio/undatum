@@ -9,16 +9,19 @@ import tempfile
 from collections.abc import Callable, Iterable, Iterator
 from typing import Any
 
-import orjson
-
-from .json_encoder import dump_json
+from .json_text import dumps, loads, to_bytes
 
 logger = logging.getLogger(__name__)
 
 
+def key_text(key: Any) -> str:
+    """Serialize a dedup key to a stable text."""
+    return dumps(key, any_type=True)
+
+
 def key_blob(key: Any) -> bytes:
     """Serialize a dedup key to a stable bytes value for SQLite storage."""
-    return dump_json(key, default=str)
+    return to_bytes(key_text(key))
 
 
 class DiskDeduplicator:
@@ -75,7 +78,7 @@ class DiskDeduplicator:
         for record in records:
             self._count_in += 1
             key = key_blob(key_fn(record))
-            payload = dump_json(record, default=str)
+            payload = to_bytes(dumps(record, any_type=True))
             self._conn.execute(
                 "INSERT INTO seen(key, row) VALUES (?, ?) "
                 "ON CONFLICT(key) DO UPDATE SET row = excluded.row",
@@ -88,7 +91,7 @@ class DiskDeduplicator:
         cur = self._conn.execute("SELECT row FROM seen")
         for (payload,) in cur:
             self._count_unique += 1
-            yield orjson.loads(payload)
+            yield loads(payload)
 
     def seed(self, entries: Iterable[tuple[bytes, Any]]) -> None:
         """Store keys (and, for ``keep='last'``, rows) already seen in memory.
@@ -98,7 +101,7 @@ class DiskDeduplicator:
         order; the row is ignored for ``keep='first'``.
         """
         for key, row in entries:
-            payload = dump_json(row, default=str) if self.keep == "last" else b""
+            payload = to_bytes(dumps(row, any_type=True)) if self.keep == "last" else b""
             self._conn.execute("INSERT INTO seen(key, row) VALUES (?, ?)", (key, payload))
             self._count_unique += 1
         self._conn.commit()

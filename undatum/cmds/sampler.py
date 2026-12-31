@@ -18,7 +18,6 @@ from ..common.errors import (
     find_similar_files,
 )
 from ..common.json_columns import output_shape
-from ..common.json_encoder import without_orjson
 from ..common.path_utils import validate_file_path
 from ..common.s3_iterable import open_path as open_iterable
 from ..common.writer import emit_records
@@ -88,7 +87,6 @@ class Sampler:
         detected_engine = detect_engine(fromfile, engine, filetype, operation="sample")
         detected_engine = force_iterable_if_table(options, detected_engine)
         items = []
-        declined = False
 
         if detected_engine == "duckdb":
             try:
@@ -117,7 +115,6 @@ class Sampler:
                     logger.info("sample: completed using DuckDB")
                     return
                 conn.close()
-                declined = True
                 logger.info("sample: DuckDB cannot keep every value of %s", fromfile)
             except Exception as e:
                 logger.warning(f"DuckDB sample failed, falling back to iterable: {e}")
@@ -166,5 +163,4 @@ class Sampler:
             items = reservoir
             logger.debug("sample: processed %d records, sampled %d", count, len(items))
 
-        with without_orjson(declined):
-            emit_records(items, to_file)
+        emit_records(items, to_file)
