@@ -9,7 +9,7 @@ import tempfile
 from collections.abc import Callable, Iterable, Iterator
 from typing import Any
 
-import orjson
+from . import json_text
 
 logger = logging.getLogger(__name__)
 
@@ -22,7 +22,7 @@ def _write_run(records: list[dict], temp_dir: str) -> str:
     os.close(fd)
     with open(path, "wb") as handle:
         for record in records:
-            handle.write(orjson.dumps(record, default=str))
+            handle.write(json_text.to_bytes(json_text.dumps(record, any_type=True)))
             handle.write(b"\n")
     return path
 
@@ -32,7 +32,7 @@ def _iter_run(path: str) -> Iterator[dict]:
         for line in handle:
             line = line.strip()
             if line:
-                yield orjson.loads(line)
+                yield json_text.loads(line)
 
 
 def external_merge_sort(

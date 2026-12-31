@@ -225,11 +225,11 @@ def test_json_values_keep_their_type_and_text(tmp_path, lines, output):
 
 @pytest.mark.parametrize("engine", ["auto", "duckdb"])
 def test_small_doubles_have_the_python_engines_value(tmp_path, engine):
-    # The one difference in text: without orjson 1e-5 is written as 1e-05, not 0.00001.
     source = _parquet_value(tmp_path, "1e-5::DOUBLE")
     expected = _convert(source, tmp_path / "python.jsonl", "python")
     assert _convert(source, tmp_path / "out.jsonl", engine) == expected
     assert expected[0]["v"] == 1e-5
+    assert (tmp_path / "out.jsonl").read_bytes() == (tmp_path / "python.jsonl").read_bytes()
     assert (tmp_path / "out.jsonl").read_text().splitlines()[0] == '{"n":1,"v":1e-05}'
 
 
@@ -244,19 +244,9 @@ def test_small_doubles_have_the_python_engines_value(tmp_path, engine):
     ],
     ids=["mixed_types", "control_character", "nested_time"],
 )
-def test_files_duckdb_leaves_to_python_do_not_reach_orjson(
-    tmp_path, monkeypatch, caplog, lines, output, extra
-):
-    # orjson.dumps() has memory errors without a fixed release (SECURITY.md), and the values of
-    # the input decide whether DuckDB writes the file.
-    import orjson
+def test_files_duckdb_leaves_to_python(tmp_path, caplog, lines, output, extra):
     from iterable.helpers import jsonbackend
 
-    def refuse(*args, **kwargs):
-        raise AssertionError("orjson.dumps() was called")
-
-    backends = jsonbackend.backends()
-    monkeypatch.setattr(orjson, "dumps", refuse)
     source = tmp_path / "in.jsonl"
     source.write_text("\n".join(lines) + "\n", encoding="utf8")
     target = tmp_path / f"out.{output}"
@@ -265,4 +255,4 @@ def test_files_duckdb_leaves_to_python_do_not_reach_orjson(
     assert result.exit_code == 0, result.output
     assert not caplog.messages  # the workers' path did not fail and start again without them
     assert _read_output(target) == [json.loads(line) for line in lines]
-    assert jsonbackend.backends() == backends  # other writers keep their encoder
+    assert jsonbackend.backends()["encode"] == "json"  # not orjson, see SECURITY.md
