@@ -72,7 +72,10 @@ All record output goes through `undatum/common/writer.py`:
   JSON Lines), else JSON Lines. Binary formats are refused on a terminal.
 - DuckDB paths write with `COPY ... TO` (`duckdb_copy_to_file`) where the result equals the
   Python writer's: `duckdb_copy_keeps_values` checks the column types, and for JSON Lines
-  `json_lines_copy_query` also checks the values while they are written.
+  `json_lines_copy_query` also checks the values while they are written. When it declines or
+  stops, row operations fetch the records from DuckDB, and `convert` starts again with
+  iterabledata, because mixed JSON values fetched from DuckDB are strings. That output is opened
+  in `stdlib_json_encoder`, so that the values of an input cannot send its records to orjson.
 
 ## Configuration
 
