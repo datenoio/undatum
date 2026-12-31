@@ -5,13 +5,15 @@ from __future__ import annotations
 import gzip
 import json
 import os
+import struct
 import subprocess
 import sys
+import zlib
 
 import pytest
 from typer.testing import CliRunner
 
-from undatum.cmds.repacker import Repacker
+from undatum.cmds.repacker import _ARCHIVE_MAGIC, _MAGIC, Repacker, _input_kind
 from undatum.common.errors import DependencyError, UndatumError, ValidationError
 from undatum.common.repack_types import RepackBudget, RepackError, RepackOptions, ResourceLimitError
 
@@ -122,6 +124,112 @@ def test_header_detection_and_explicit_same_path(tmp_path, name):
     assert result["mode"] == "builtin" and result["compression"] == "auto"
     assert contents(source) == expected
     assert_clean(tmp_path)
+
+
+# Everything repack reads as compression, the first and last zstd skippable frame included.
+MARKERS = [*_MAGIC, *_ARCHIVE_MAGIC, b"\x50\x2a\x4d\x18", b"\x5f\x2a\x4d\x18"]
+
+
+def force_checksum(path, marker):
+    """Make the checksum that opens a DuckDB file start with ``marker``; the file stays valid.
+
+    The checksum XORs a product of each 8-byte word of the header block. The last word is
+    unused, so it can absorb the difference.
+    """
+    prime, mask = 0xBF58476D1CE4E5B9, (1 << 64) - 1
+    data = bytearray(path.read_bytes())
+    checksum = 5381
+    for (word,) in struct.iter_unpack("<Q", data[8:4096]):
+        checksum ^= word * prime & mask
+    assert data[:8] == struct.pack("<Q", checksum) and data[4088:4096] == bytes(8)
+    data[: len(marker)] = marker
+    difference = checksum ^ struct.unpack("<Q", data[:8])[0]
+    data[4088:4096] = struct.pack("<Q", difference * pow(prime, -1, 1 << 64) & mask)
+    path.write_bytes(data)
+
+
+@pytest.mark.parametrize("marker", MARKERS, ids=bytes.hex)
+def test_checksum_that_looks_like_compression(tmp_path, marker):
+    source = tmp_path / "source.duckdb"
+    database(source)
+    expected = contents(source)
+    force_checksum(source, marker)
+    assert source.read_bytes().startswith(marker) and contents(source) == expected
+    for name in ("copy.db", "copy.DDB", "copy"):
+        copy = tmp_path / name
+        copy.write_bytes(source.read_bytes())
+        assert _input_kind(str(copy)) == (None, "duckdb")
+    result = repack(source, allow_grow=True)
+    assert result["mode"] == "builtin" and result["compression"] == "auto"
+    assert contents(source) == expected
+    assert_clean(tmp_path)
+
+
+def test_checksum_that_looks_like_compression_keeps_suffix_checks(tmp_path):
+    database_file = tmp_path / "source.duckdb"
+    database(database_file, empty=True)
+    force_checksum(database_file, b"\x1f\x8b")
+    for name, error, message in (
+        ("source.csv", ValidationError, "DuckDB header and filename format disagree"),
+        ("source.duckdb.gz", RepackError, "gzip header"),
+        ("source.duckdb.xz", ValidationError, "magic and filename suffix disagree"),
+        ("source.zip", ValidationError, "archive"),
+    ):
+        source = tmp_path / name
+        source.write_bytes(database_file.read_bytes())
+        with pytest.raises(error, match=message):
+            repack(source)
+
+
+@pytest.mark.parametrize("name", ["source.csv.gz", "source.gz", "source"])
+def test_gzip_with_duck_in_its_header_stays_gzip(tmp_path, name):
+    """Bytes 8-9 of a gzip header are the flags and OS; a stored file name starts at byte 10."""
+    content = b"id,name\n1,duck\n" * 100
+    deflate = zlib.compressobj(1, zlib.DEFLATED, -15)
+    source = tmp_path / name
+    source.write_bytes(
+        b"\x1f\x8b\x08\x08"
+        + bytes(4)
+        + b"DUCK.csv\0"
+        + deflate.compress(content)
+        + deflate.flush()
+        + struct.pack("<II", zlib.crc32(content), len(content))
+    )
+    assert source.read_bytes()[8:12] == b"DUCK" and gzip.decompress(source.read_bytes()) == content
+    assert _input_kind(str(source))[0] == "gz"
+    result = repack(source, allow_grow=True)
+    assert result["mode"] == "container"
+    assert gzip.decompress(source.read_bytes()) == content
+
+
+@pytest.mark.parametrize(
+    "name,payload",
+    [
+        ("source.csv.zst", b"DUCK"),
+        ("source", b"DUCK"),
+        # Even a complete DuckDB header is user data here: the suffix decides.
+        ("source.zst", b"DUCK" + struct.pack("<Q", 64)),
+    ],
+)
+def test_zstd_skippable_frame_with_duck_stays_zstd(tmp_path, name, payload):
+    zstandard = pytest.importorskip("zstandard")
+    source = tmp_path / name
+    source.write_bytes(
+        b"\x50\x2a\x4d\x18"
+        + struct.pack("<I", len(payload))
+        + payload
+        + zstandard.ZstdCompressor().compress(b"id,name\n1,duck\n")
+    )
+    assert source.read_bytes()[8:12] == b"DUCK"
+    assert _input_kind(str(source))[0] == "zst"
+
+
+@pytest.mark.parametrize("name", ["source.7z", "source"])
+def test_7z_with_duck_as_header_checksum_stays_an_archive(tmp_path, name):
+    source = tmp_path / name
+    source.write_bytes(b"7z\xbc\xaf\x27\x1c\x00\x04DUCK" + struct.pack("<QQI", 1 << 20, 90, 1))
+    with pytest.raises(ValidationError, match="archive"):
+        repack(source)
 
 
 @pytest.mark.parametrize("distinct", [False, True])

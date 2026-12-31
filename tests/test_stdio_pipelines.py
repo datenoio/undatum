@@ -12,7 +12,12 @@ import sys
 
 import pytest
 
-from undatum.common.stdio import detect_stream_format, spool_stdin, text_format_of
+from undatum.common.stdio import (
+    _MAGIC_CODECS,
+    detect_stream_format,
+    spool_stdin,
+    text_format_of,
+)
 from undatum.common.writer import write_stdout
 
 CSV = "a,b\n3,x\n1,y\n2,z\n5,w\n4,v\n"
@@ -68,6 +73,16 @@ def test_spool_stdin_names_file_after_format():
 def test_spool_stdin_explicit_format_wins():
     path = spool_stdin("tsv", stream=io.BytesIO(b"a,b\n1,2\n"))
     assert path.endswith(".tsv")
+
+
+@pytest.mark.parametrize("marker,codec", _MAGIC_CODECS)
+def test_spool_stdin_duckdb_checksum_is_not_a_codec(marker, codec):
+    """A DuckDB file starts with a checksum, which can equal the marker of a codec."""
+    head = marker.ljust(8, b"\x01") + b"DUCK" + (64).to_bytes(8, "little") + bytes(4096)
+    path = spool_stdin("duckdb", stream=io.BytesIO(head))
+    assert path.endswith(".duckdb")
+    compressed = marker.ljust(8, b"\x01") + b"DUCK.csv" + bytes(4096)
+    assert detect_stream_format(compressed)[1] == codec
 
 
 @pytest.mark.parametrize(

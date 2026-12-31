@@ -21,7 +21,7 @@ from ..common.file_snapshot import (
     require_regular,
     same_file,
 )
-from ..common.format_names import format_from_name
+from ..common.format_names import format_from_name, is_duckdb_header
 from ..common.path_utils import is_uri
 from ..common.repack_streams import (
     STREAM_CODECS,
@@ -112,15 +112,19 @@ _ARCHIVE_MAGIC = (b"PK\x03\x04", b"PK\x05\x06", b"PK\x07\x08", b"7z\xbc\xaf\x27\
 
 def _input_kind(path: str) -> tuple[str | None, str | None]:
     with open(path, "rb") as source:
-        prefix = source.read(18)
+        prefix = source.read(20)
     suffix = Repacker._codec_from_path(path)
-    if suffix in {"zip", "7z"} or prefix.startswith(_ARCHIVE_MAGIC):
+    # The checksum before a DuckDB header can equal any marker below. A compression suffix wins.
+    database = suffix is None and is_duckdb_header(prefix)
+    if suffix in {"zip", "7z"} or (not database and prefix.startswith(_ARCHIVE_MAGIC)):
         raise ValidationError(
             "ZIP/7z archive repack is unsupported; use a preserving archive tool.", field="input"
         )
     codec = next((name for magic, name in _MAGIC.items() if prefix.startswith(magic)), None)
     if len(prefix) >= 4 and 0x184D2A50 <= int.from_bytes(prefix[:4], "little") <= 0x184D2A5F:
         codec = "zst"
+    if database:
+        codec = None
     if codec and suffix and codec != suffix:
         raise ValidationError("Compression magic and filename suffix disagree.", field="input")
     if suffix in _MAGIC.values() and codec is None:
