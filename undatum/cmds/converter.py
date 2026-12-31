@@ -416,19 +416,22 @@ class Converter:
         resolve_output_format(f"part.{format_out}", format_out)
         steps = [(get_operation(name), cfg) for name, cfg in where_steps(options)]
 
-        relation = None
-        if (get_option(options, "engine") or "auto") != "python":
-            # Native readers only: partitioning queries the input twice, and an Arrow reader
-            # (RowSource.duckdb_relation) can be read once.
-            relation = source.duckdb_from()
-        if relation is not None:
+        # Native readers only: partitioning queries the input twice, and an Arrow reader
+        # (RowSource.duckdb_relation) can be read once.
+        if (get_option(options, "engine") or "auto") != "python" and (
+            source.duckdb_from(rows=0) is not None
+        ):
             import duckdb
 
             from ..common.duckdb_config import duckdb_connection
+            from ..common.json_columns import output_shape
 
             conn = duckdb_connection(options)
             try:
-                query = compose_sql(conn, relation, steps) if steps else f"SELECT * FROM {relation}"
+                relation = source.duckdb_relation(conn, shape=output_shape(format_out))
+                query = f"SELECT * FROM {relation}" if relation is not None else None
+                if relation is not None and steps:
+                    query = compose_sql(conn, relation, steps)
                 if query and duckdb_partitioned_copy(
                     conn, query, tofile, fields, format_out, max_open
                 ):
@@ -630,8 +633,9 @@ class Converter:
     def _with_undatum_io():
         """Open the files of iterable.convert as the other commands do.
 
-        Spreadsheets are read with fastexcel, and outputs keep the fields that only later
-        records have (see :mod:`undatum.common.late_fields`).
+        Spreadsheets are read with fastexcel, JSON Lines in ``.json`` files line by line, and
+        outputs keep the fields that only later records have (see
+        :mod:`undatum.common.late_fields`).
 
         CSV dialect options and writer codec options go to ``convert`` itself
         (``iterableargs``, ``toiterableargs``, ``tocodecargs``; iterabledata 1.1).
@@ -642,6 +646,7 @@ class Converter:
         def _ctx():
             import iterable.convert.core as convert_core
 
+            from ..common.json_layout import json_lines_arguments
             from ..common.late_fields import keep_late_fields
             from ..common.s3_iterable import _open_spreadsheet
 
@@ -657,7 +662,9 @@ class Converter:
                         args[0],
                     )
                 spreadsheet = _open_spreadsheet(args, kwargs)
-                return spreadsheet if spreadsheet is not None else original(*args, **kwargs)
+                if spreadsheet is not None:
+                    return spreadsheet
+                return original(*args, **json_lines_arguments(args, kwargs))
 
             convert_core.open_iterable = wrapped
             try:
@@ -672,7 +679,7 @@ class Converter:
 
         Covers CSV/TSV, JSON, JSON Lines and Parquet in and out (plain, gzip or zstd). The
         records equal the Python engine's: CSV values stay text and empty CSV fields stay
-        empty strings. With ``--engine auto``, inputs whose values DuckDB would write as
+        empty strings, and JSON is read with types that keep every value. With ``--engine auto``, inputs whose values DuckDB would write as
         different values (see :func:`duckdb_copy_keeps_values`) use the Python engine.
 
         Returns:
@@ -685,6 +692,7 @@ class Converter:
 
         from ..common.duckdb_config import duckdb_connection
         from ..common.engine_selector import validate_engine
+        from ..common.json_columns import output_shape
         from ..common.writer import (
             AtomicFileTarget,
             csv_copy_query,
@@ -711,7 +719,7 @@ class Converter:
         # of rows) and is nearly as fast, since COPY preserves the input order.
         conn = duckdb_connection(options, "row")
         try:
-            relation = source.duckdb_relation(conn)
+            relation = source.duckdb_relation(conn, shape=output_shape(out_fmt))
             if relation is None:
                 return None
             described = conn.execute(f"DESCRIBE SELECT * FROM {relation}").fetchall()

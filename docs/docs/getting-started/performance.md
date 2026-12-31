@@ -85,6 +85,15 @@ Details:
   as other text: control characters such as `ESC`, doubles below 1e-4 or from 1e16 on. DuckDB
   stops at the first such value and the Python writer starts again. JSON arrays (`.json`) always
   use the Python writer.
+- JSON and JSON Lines files are scanned once before DuckDB reads them (about 0.3 s for 1M
+  records), because DuckDB's own type detection looks only at the first 20,480 records and loses
+  later values that do not fit. `head` and `slice --end` scan only the records they read.
+- JSON records with missing keys, or with values of different types in one field, are written by
+  the Python engine when the output is JSON, JSON Lines or another format that keeps each
+  record's own fields: a DuckDB table would write `null` for a missing key and text for mixed
+  values. That takes longer (1M records with a missing key: `rename` 3.0 s instead of 1.3 s
+  without). For CSV (missing keys) and Parquet DuckDB runs: missing keys are empty or null, and a
+  Parquet column of mixed values is JSON text.
 - ORC and Arrow inputs are read stripe by stripe or batch by batch, so peak memory grows with
   the stripe size (about 400-470 MB for row commands on 1M rows).
 - A spreadsheet's sheet is read whole by fastexcel, for either engine (100k rows: `convert` to

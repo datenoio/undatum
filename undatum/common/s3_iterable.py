@@ -23,14 +23,17 @@ def open_iterable(*args: Any, **kwargs: Any) -> Any:
     """iterabledata's ``open_iterable``, imported on first use (the import takes ~0.25 s).
 
     Local spreadsheets opened for reading are read by fastexcel instead
-    (:class:`~undatum.io.excel_iterable.ExcelIterable`), with typed values.
+    (:class:`~undatum.io.excel_iterable.ExcelIterable`), with typed values, and JSON Lines in a
+    ``.json`` file with the JSON Lines reader.
     """
     excel = _open_spreadsheet(args, kwargs)
     if excel is not None:
         return excel
     from iterable.helpers.detect import open_iterable as open_with_iterabledata
 
-    return open_with_iterabledata(*args, **kwargs)
+    from .json_layout import json_lines_arguments
+
+    return open_with_iterabledata(*args, **json_lines_arguments(args, kwargs))
 
 
 def _open_spreadsheet(args: tuple[Any, ...], kwargs: dict[str, Any]) -> Any:
