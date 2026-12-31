@@ -64,7 +64,9 @@ surfaces that share the same command implementations.
    every value, or returns `None` when the records need the Python engine. `shape` says what
    the output can hold: `records` (JSON-like), `table` (CSV) or `typed` (Parquet, filters,
    counts). Do not call `read_json_auto` directly for record output: it takes types from a
-   sample and loses later values that do not fit.
+   sample and loses later values that do not fit. Queries that need DuckDB's own types (`sql`,
+   `stats`, `schema`, `analyze`, the Data API) read with `json_typed_expr()`; the ones that
+   report types without reading every record pass `check_text=True`.
 
 ## Write path
 

@@ -61,6 +61,12 @@ _KEPT_KINDS = {
     "TIMESTAMP WITH TIME ZONE": _STRING,
 }
 _EXACT_LEAVES = frozenset(("BOOLEAN", "BIGINT", "HUGEINT", "UBIGINT", "DOUBLE"))
+# Types DuckDB gives strings from the look of the sampled ones.
+_TEXT_TYPES = frozenset(("DATE", "TIME", "TIMESTAMP", "TIMESTAMP WITH TIME ZONE", "UUID"))
+# DuckDB reads the records as one MAP column named "json" when they have more fields than this,
+# or when a field is in less than this share of them on average (defaults of read_json_auto).
+_MAP_FIELDS = 200
+_MAP_SHARE = 0.1
 
 
 @dataclass(frozen=True)
@@ -146,15 +152,23 @@ def _pointer(name: str) -> str:
     return "/" + name.replace("~", "~0").replace("/", "~1")
 
 
-def _scan(conn: Any, path: str, columns: list[str] | None, rows: int | None) -> _Scan | None:
+def _scan(
+    conn: Any,
+    path: str,
+    columns: list[str] | None,
+    rows: int | None,
+    *,
+    late_fields: bool = True,
+) -> _Scan | None:
     """Read the file once; ``None`` when DuckDB does not see its records as fields.
 
     Fields that first appear after DuckDB's sample stop the first attempt; the second one
-    looks for fields in the whole file. ``rows`` limits both to the first records.
+    looks for fields in the whole file, unless ``late_fields`` is false. ``rows`` limits both
+    to the first records.
     """
     import duckdb
 
-    for full in (False, True) if rows is None else (False,):
+    for full in (False, True) if rows is None and late_fields else (False,):
         relation = _raw(path, full=full, rows=rows)
         try:
             described = conn.execute(f"DESCRIBE SELECT * FROM {relation}").fetchall()
@@ -315,7 +329,13 @@ def is_json_array(conn: Any, path: str) -> bool:
         return False
 
 
-def json_typed_expr(path: str, rows: int | None = None) -> str:
+def json_typed_expr(
+    path: str,
+    rows: int | None = None,
+    *,
+    ignore_errors: bool = False,
+    check_text: bool = False,
+) -> str:
     """``read_json_auto`` for ``path`` with types that lose no value.
 
     The types are DuckDB's own (dates in strings, doubles for mixed numbers). They come from its
@@ -324,41 +344,81 @@ def json_typed_expr(path: str, rows: int | None = None) -> str:
     Args:
         path: Local JSON or JSON Lines file, plain or compressed.
         rows: The query reads at most this many records (0: it only counts them).
+        ignore_errors: Skip lines that are not JSON instead of failing.
+        check_text: Also check that a column typed as dates, times or UUIDs holds nothing else.
+            For queries that report types without reading every record; the others stop with an
+            error at such a value.
     """
-    expr = f"read_json_auto({_literal(path)}"
+    options = ", ignore_errors=true" if ignore_errors else ""
     if rows is None or rows > SAMPLE_ROWS:
         try:
             stat = os.stat(path)
         except OSError:
-            return f"{expr})"
-        if not _sample_is_enough(path, stat.st_size, stat.st_mtime_ns):
-            return f"{expr}, sample_size=-1)"
-    return f"{expr})"
+            pass
+        else:
+            options += _detection(path, stat.st_size, stat.st_mtime_ns, ignore_errors, check_text)
+    return f"read_json_auto({_literal(path)}{options})"
 
 
 @functools.lru_cache(maxsize=32)
-def _sample_is_enough(path: str, size: int, mtime_ns: int) -> bool:
-    """Whether the types DuckDB takes from its sample hold every value of the file."""
+def _detection(path: str, size: int, mtime_ns: int, ignore_errors: bool, check_text: bool) -> str:
+    """Options with which ``read_json_auto`` finds types that hold every value of the file.
+
+    Empty when the types it takes from its sample do.
+    """
     import duckdb
 
     from .duckdb_config import duckdb_connection
 
+    source = _literal(path) + (", ignore_errors=true" if ignore_errors else "")
+    whole = ", sample_size=-1"
     conn = duckdb_connection(workload="row")
+
+    def types(options: str = "") -> dict[str, str]:
+        described = conn.execute(f"DESCRIBE SELECT * FROM read_json_auto({source}{options})")
+        return {str(row[0]): str(row[1]) for row in described.fetchall()}
+
     try:
-        first = f"(SELECT 1 FROM read_json_objects({_literal(path)}) LIMIT {SAMPLE_ROWS + 1})"
+        first = f"(SELECT 1 FROM read_json_objects({source}) LIMIT {SAMPLE_ROWS + 1})"
         if conn.execute(f"SELECT count(*) FROM {first}").fetchall()[0][0] <= SAMPLE_ROWS:
-            return True
-        scan = _scan(conn, path, None, None)
-        if scan is None or not scan.sampled:
-            return False
-        described = conn.execute(f"DESCRIBE SELECT * FROM read_json_auto({_literal(path)})")
-        types = {str(row[0]): str(row[1]) for row in described.fetchall()}
-        # Nested types are not compared: their sample may lack keys or number types.
-        return all(
-            types.get(name) == "JSON" or not kinds & ~_KEPT_KINDS.get(types.get(name, ""), 0)
-            for name, kinds in scan.kinds.items()
-        )
+            return ""
+        sampled = types()
+        # Fails on fields the sample lacks and, also with ignore_errors, on lines that are not JSON
+        scan = _scan(conn, path, None, None, late_fields=False)
+        if scan is not None and _sample_is_enough(conn, path, sampled, scan, check_text):
+            return ""
+        fields = 0 if scan is None else len(scan.kinds)
+        if (
+            scan is None
+            or fields > _MAP_FIELDS
+            or sum(scan.values.values()) < _MAP_SHARE * fields * scan.rows
+        ) and list(sampled) != ["json"]:
+            if list(types(whole)) == ["json"]:  # the records themselves became a map
+                whole += ", map_inference_threshold=-1"
+        return whole
     except duckdb.Error:
-        return True  # unreadable either way: the query reports it
+        return ""  # unreadable either way: the query reports it
     finally:
         conn.close()
+
+
+def _sample_is_enough(
+    conn: Any, path: str, types: dict[str, str], scan: _Scan, check_text: bool
+) -> bool:
+    """Whether the types DuckDB takes from its sample hold every value of the file."""
+    import duckdb
+
+    # Nested types are not compared: their sample may lack keys or number types.
+    if not all(
+        types.get(name) == "JSON" or not kinds & ~_KEPT_KINDS.get(types.get(name, ""), 0)
+        for name, kinds in scan.kinds.items()
+    ):
+        return False
+    text = [_quote(name) for name, kind in types.items() if kind in _TEXT_TYPES]
+    if check_text and text:
+        counts = ", ".join(f"count({column})" for column in text)
+        try:
+            conn.execute(f"SELECT {counts} FROM read_json_auto({_literal(path)})").fetchall()
+        except duckdb.Error:  # a value that is no date, time or UUID
+            return False
+    return True
