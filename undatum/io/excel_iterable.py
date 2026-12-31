@@ -24,6 +24,9 @@ class ExcelIterable(BaseIterable):
             :func:`~undatum.io.excel.excel_table`).
     """
 
+    # Cells keep their types; the spreadsheet readers of iterabledata give them as text.
+    typed_values = True
+
     def __init__(self, filename: str | None = None, options: dict[str, Any] | None = None):
         super().__init__()
         self.filename = filename

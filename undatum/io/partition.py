@@ -264,9 +264,14 @@ def duckdb_partitioned_copy(
     empty_as_null = (
         [f for f, kind in types.items() if kind == "VARCHAR"] if native == "CSV" else text_keys
     )
-    if empty_as_null:
-        replaced = ", ".join(f"nullif({_quote(f)}, '') AS {_quote(f)}" for f in empty_as_null)
-        query = f"SELECT * REPLACE ({replaced}) FROM ({query})"
+    replaced = {f: f"nullif({_quote(f)}, '')" for f in empty_as_null}
+    written = [f for f in types if f not in fields]
+    if native == "CSV" and len(written) == 1:
+        # ... except the only field of a record, which is "" (see csv_copy_query)
+        replaced[written[0]] = f"coalesce(CAST({_quote(written[0])} AS VARCHAR), '')"
+    if replaced:
+        expressions = ", ".join(f"{value} AS {_quote(f)}" for f, value in replaced.items())
+        query = f"SELECT * REPLACE ({expressions}) FROM ({query})"
     options = [f"FORMAT {native}", f"PARTITION_BY ({', '.join(_quote(f) for f in fields)})"]
     if native == "CSV":
         options.append("HEADER")
