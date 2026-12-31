@@ -16,11 +16,10 @@ from ...common.duckdb_config import duckdb_connection, one_thread
 from ...common.field_types import column_types, quote
 from ...common.progress import progress
 from ...common.s3_iterable import open_iterable_with_s3
-from ...common.schema_utils import duckdb_decompose
 from ...constants import DEFAULT_DICT_SHARE
 from ...io import RowSource
-from ...utils import dict_generator, get_option
-from .engine import stats_type_names
+from ...utils import VALUE_FIELD, get_option, iter_fields
+from .engine import JSON_FORMATS, stats_type_names
 
 logger = logging.getLogger(__name__)
 
@@ -36,39 +35,6 @@ class DuckDBStatsMixin:
         if self._duckdb_conn is None:
             self._duckdb_conn = duckdb_connection()
         return self._duckdb_conn
-
-    def _describe_duckdb_fields(self, fromfile, filetype, delimiter=None):
-        """Field paths of the input and their DuckDB types, without reading every record.
-
-        Args:
-            fromfile: Path to input file
-            filetype: File type ('csv', 'jsonl', 'json', etc.)
-            delimiter: CSV delimiter (auto-detected when omitted)
-
-        Returns:
-            list: ``(field_path, duckdb_type)`` pairs; struct members as dotted paths.
-        """
-        columns = duckdb_decompose(
-            filename=fromfile,
-            filetype=filetype,
-            path="*",
-            limit=None,
-            recursive=True,
-            ignore_errors=False,  # a bad record must not shrink the counts unnoticed
-            use_summarize=False,
-            delimiter=delimiter,
-            conn=self._duckdb,
-            text_types=False,  # typed by _duckdb_field_types
-        )
-        fields = []
-        for column in columns:
-            field_path = column[0] if column else None
-            if not field_path or not isinstance(field_path, str) or field_path == "None":
-                continue
-            if field_path.startswith(".") or field_path[0].isdigit():
-                continue
-            fields.append((field_path, column[1]))
-        return fields
 
     # Fields whose distinct values are counted, or grouped into dictionaries, in one scan.
     # DuckDB holds every distinct value of a scan's fields, so both bound its memory.
@@ -99,8 +65,6 @@ class DuckDBStatsMixin:
         layout = []
         for field_path in field_paths:
             quoted_field = self._quote_field_path(field_path)
-            if quoted_field is None:
-                continue
             length = f"LENGTH(CAST({quoted_field} AS VARCHAR))"
             exprs = [
                 f"COUNT({quoted_field})",
@@ -167,8 +131,6 @@ class DuckDBStatsMixin:
         size = 0
         for field_path, estimate in sorted(estimates.items(), key=lambda item: item[1]):
             quoted_field = self._quote_field_path(field_path)
-            if quoted_field is None:
-                continue
             if not batches or size + estimate > self.DISTINCT_VALUES_PER_SCAN:
                 batches.append([])
                 size = 0
@@ -182,18 +144,58 @@ class DuckDBStatsMixin:
                 distinct[field_path] = int(count or 0)
         return distinct
 
-    def _duckdb_field_types(self, fromfile, options, field_paths):
-        """Stats type names of the fields, by the shared rules of ``common.field_types``."""
+    def _duckdb_field_types(self, fromfile, options):
+        """The fields of the input and their stats type names, without reading every record.
+
+        Types follow the shared rules of ``common.field_types``.
+
+        Returns:
+            dict: Field path -> type name in column order; struct members as dotted paths.
+
+        Raises:
+            ValueError: DuckDB does not list the fields the Python reader finds.
+        """
         source = RowSource(fromfile, options)
         relation = source.duckdb_from()
         if relation is None:
-            return {}
+            raise ValueError("DuckDB cannot read this input as the Python reader does")
         codes: set[str] = set()
+        raw_json: dict[str, str] = {}
         types = column_types(
-            self._duckdb, relation, text_values=source.format_id in ("csv", "tsv"), codes=codes
+            self._duckdb,
+            relation,
+            text_values=source.format_id in ("csv", "tsv"),
+            codes=codes,
+            raw_json=raw_json,
         )
-        names = stats_type_names(types, codes)
-        return {path: names[path] for path in field_paths if path in names}
+        if source.format_id in JSON_FORMATS and raw_json:
+            self._check_no_members(relation, raw_json, whole=list(types) == [VALUE_FIELD])
+        return stats_type_names(types, codes)
+
+    def _check_no_members(self, relation, raw_json, *, whole):
+        """Raise ``ValueError`` when ``MAP`` or ``JSON`` fields hold objects with members.
+
+        DuckDB reads objects as such values when their members vary too much or are mixed with
+        other values, and does not list the members, which are fields too.
+
+        Args:
+            relation: Table expression of the input.
+            raw_json: Field path -> ``MAP`` or ``JSON`` type.
+            whole: The only column may hold whole records.
+        """
+        if whole and raw_json.get(VALUE_FIELD, "").startswith("MAP"):
+            raise ValueError("DuckDB reads the records as maps")
+        checks = []
+        for field_path in raw_json:
+            value = f"to_json({self._quote_field_path(field_path)})"
+            checks.append(
+                f"bool_or(len(list_filter(list_prepend({value}, json_extract({value}, '$[*]')), "
+                "lambda x: json_type(x) = 'OBJECT' AND len(json_keys(x)) > 0)) > 0)"
+            )
+        row = self._duckdb.execute(f"SELECT {', '.join(checks)} FROM {relation}").fetchall()[0]
+        for field_path, found in zip(raw_json, row, strict=True):
+            if found:
+                raise ValueError(f"DuckDB does not list the members of the field '{field_path}'")
 
     @staticmethod
     def _duckdb_read_func(fromfile, filetype, delimiter=None):
@@ -209,18 +211,15 @@ class DuckDBStatsMixin:
 
     @staticmethod
     def _quote_field_path(field_path):
-        """Quote a (possibly nested) field path for use in a DuckDB query.
+        """The DuckDB expression of a (possibly nested) field path.
 
-        Returns None if the path is invalid.
+        Any name is quoted, so names made of digits or with quotes are fine; a name with a dot
+        is not found, and the caller falls back to the Python engine.
         """
-        if not field_path or not isinstance(field_path, str) or field_path == "None":
-            return None
-        if field_path.startswith(".") or field_path[0].isdigit():
-            return None
-        field_parts = field_path.split(".")
-        if any(not part or part == "None" for part in field_parts):
-            return None
-        return ".".join(f'"{part}"' for part in field_parts)
+        parts = field_path.split(".")
+        if not all(parts):
+            raise ValueError(f"DuckDB engine cannot address the field '{field_path}'")
+        return ".".join(quote(part) for part in parts)
 
     def _infer_field_types(self, fielddata, finfields, categorical_threshold=10.0):
         """Infer field type categories (categorical vs numerical) from statistics.
@@ -330,22 +329,9 @@ class DuckDBStatsMixin:
                     break
                 count += 1
 
-                # Flatten the item using dict_generator (same as iterable engine)
+                # The fields of the item (same as the iterable engine)
                 try:
-                    dk = dict_generator(item)
-                    for i in dk:
-                        # Skip invalid paths (same logic as iterable engine)
-                        if len(i) == 0:
-                            continue
-                        if i[0].isdigit():
-                            continue
-                        if len(i[0]) == 1:
-                            continue
-
-                        # Build field path
-                        k = ".".join(i[:-1])
-                        v = i[-1]
-
+                    for k, v in iter_fields(item):
                         # Only process fields we care about
                         if k not in field_paths:
                             continue
@@ -397,15 +383,7 @@ class DuckDBStatsMixin:
         for field_path, fd in fielddata.items():
             if fd["share_uniq"] >= dictshare:
                 continue
-            quoted_field = self._quote_field_path(field_path)
-            if quoted_field is None:
-                dictionaries[field_path] = {
-                    "items": {},
-                    "count": 0,
-                    "type": finfields.get(field_path, "str"),
-                }
-            else:
-                targets.append((field_path, quoted_field))
+            targets.append((field_path, self._quote_field_path(field_path)))
 
         read_func = self._duckdb_read_func(fromfile, filetype, delimiter)
         counts: dict[str, list] = {field_path: [] for field_path, _ in targets}
@@ -501,14 +479,11 @@ class DuckDBStatsMixin:
         else:
             dictshare = DEFAULT_DICT_SHARE
 
-        # Fields and their DuckDB types (DESCRIBE reads a sample only)
-        fields = self._describe_duckdb_fields(fromfile, filetype, csv_delimiter)
-        if not fields:
-            logger.warning(
-                "DuckDB stats returned no fields from duckdb_decompose, falling back to iterable engine"
-            )
+        # Fields and their types by the shared rules
+        finfields = self._duckdb_field_types(fromfile, options)
+        if not finfields:
             raise ValueError("No fields extracted - DuckDB returned empty result")
-        field_paths = [field_path for field_path, _ in fields]
+        field_paths = list(finfields)
 
         # Types from a sample of records (same rules as the iterable engine)
         type_distributions = self._detect_types_from_sample(
@@ -521,9 +496,6 @@ class DuckDBStatsMixin:
 
         for fd in fieldtypes.values():
             fd["types"].pop("empty", None)
-        # Field types by the shared rules (the sample above stays in the debug output)
-        finfields = dict.fromkeys(field_paths, "str")
-        finfields.update(self._duckdb_field_types(fromfile, options, field_paths))
         numeric_paths = {
             path for path, ftype in finfields.items() if ftype in ("int", "float", "numeric")
         }
