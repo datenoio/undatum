@@ -1,9 +1,9 @@
 """Integration tests for parallel convert / DuckDB gating."""
 
+import json
 from pathlib import Path
 from unittest.mock import patch
 
-import orjson
 import pytest
 
 from undatum.cmds.converter import Converter, _native_bulk_pair
@@ -54,7 +54,7 @@ def nested_jsonl(tmp_path: Path) -> Path:
     ]
     with path.open("wb") as fh:
         for row in rows:
-            fh.write(orjson.dumps(row) + b"\n")
+            fh.write(json.dumps(row).encode() + b"\n")
     return path
 
 
@@ -63,7 +63,7 @@ def _read_jsonl(path: Path) -> list[dict]:
     with path.open("rb") as fh:
         for line in fh:
             if line.strip():
-                rows.append(orjson.loads(line))
+                rows.append(json.loads(line))
     return rows
 
 
