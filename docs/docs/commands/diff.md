@@ -33,7 +33,9 @@ undatum diff file1.csv file2.csv \
 ## Schema changes
 
 `--schema` compares the two schemas instead of the rows: added and removed fields, type and
-nullability changes, and likely renames (similar names or largely the same values).
+nullability changes, and likely renames (similar names or largely the same values). Types are
+found [as in `schema-drift`](/commands/schema-drift#how-types-are-found): a CSV file is typed from
+its text, a typed file such as Parquet or ORC keeps its own types.
 
 ```bash
 undatum diff --schema data.csv data.jsonl

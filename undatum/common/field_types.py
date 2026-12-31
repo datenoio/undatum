@@ -3,13 +3,14 @@
 Types use one vocabulary: ``integer``, ``number``, ``boolean``, ``date``, ``datetime``, ``time``,
 ``string``, ``object``, ``array``, ``binary`` and ``null`` (no values seen).
 
-Values read as text (CSV and TSV, and inputs undatum reads as text) get the first of integer,
+Values read as text (CSV, TSV, XML and other formats not listed below) get the first of integer,
 number, boolean, date and datetime that at least ``MIN_TYPED_SHARE`` of their non-empty values
 convert to, in a sample of ``SAMPLE_ROWS`` records. Placeholders such as ``n/a`` count as empty,
 a value with a leading zero (``007``) makes the field a string, and dates are ISO dates or
 day-first dates (``31.12.2020``, ``31/12/2020``, ``31-12-2020``, ``2020/12/31``). Typed inputs
-(JSON, Parquet) keep their own types: a JSON string stays a string. In formats without a type for
-dates (JSON) a string field is a date when DuckDB's JSON reader takes all its values for dates.
+keep their own types: a string of digits stays a string. In formats without a type for dates
+(``JSON_LIKE_FORMATS``) a string field is a date when DuckDB's JSON reader takes all its values for
+dates; in formats that have one (``TYPED_FORMATS`` and spreadsheets) it is a string.
 """
 
 from __future__ import annotations
@@ -18,7 +19,8 @@ import datetime
 import decimal
 import os
 import tempfile
-from typing import Any
+from collections.abc import Iterable
+from typing import Any, Literal
 
 MIN_TYPED_SHARE = 0.95
 SAMPLE_ROWS = 10_000
@@ -28,6 +30,14 @@ NULL_TOKENS = ("", "na", "n/a", "null", "none", "nan", "-")
 DATE_FORMATS = ("%d.%m.%Y", "%d/%m/%Y", "%d-%m-%Y", "%Y/%m/%d")
 # Text types in the order they are tried.
 TEXT_TYPES = ("integer", "number", "boolean", "date", "datetime")
+# Formats whose values have JSON types.
+JSON_FORMATS = ("json", "jsonl", "ndjson")
+# Other formats whose values have types but no type for dates, which are strings in them: they are
+# typed as JSON. SQLite stores dates as ISO text, and MessagePack is mostly JSON data in another
+# encoding (its extension type for timestamps is rarely written).
+JSON_LIKE_FORMATS = (*JSON_FORMATS, "msgpack", "sqlite")
+# Formats with a type for dates as well: a string is a string there, whatever its text.
+TYPED_FORMATS = ("parquet", "orc", "arrow", "avro", "bson")
 # DuckDB types for the text types (TRY_CAST targets and schema output).
 DUCKDB_TYPES = {
     "integer": "BIGINT",
@@ -66,6 +76,24 @@ def normalize_type(kind: str | None) -> str:
     if text in ("BLOB", "BYTEA", "BINARY", "VARBINARY"):
         return "binary"
     return "string"
+
+
+def value_rules(
+    format_id: str | None, typed_values: bool = False
+) -> Literal["typed", "json", "text"]:
+    """How the fields of an input are typed.
+
+    Args:
+        format_id: Input format.
+        typed_values: The reader gives typed values whatever the format (spreadsheets).
+
+    Returns:
+        ``typed``: values keep their types; ``json``: they do, but strings may be dates;
+        ``text``: values are typed from their text.
+    """
+    if typed_values or format_id in TYPED_FORMATS:
+        return "typed"
+    return "json" if format_id in JSON_LIKE_FORMATS else "text"
 
 
 def quote(name: str) -> str:
@@ -248,7 +276,8 @@ def value_kind(value: Any) -> str:
     if isinstance(value, dict):
         return "object"
     if isinstance(value, (list, tuple)):
-        return "array"
+        # pyarrow gives a map as a list of pairs
+        return "object" if value and isinstance(value[0], tuple) else "array"
     if isinstance(value, datetime.datetime):  # a subclass of date
         return "datetime"
     if isinstance(value, datetime.date):
@@ -306,6 +335,8 @@ def _stored_type(kind: Any) -> Any:
 
     while True:
         if isinstance(kind, pa.BaseExtensionType):
+            if kind.extension_name == "arrow.uuid":  # text in DuckDB and Python
+                return pa.string()
             kind = kind.storage_type
         elif pa.types.is_dictionary(kind):
             kind = kind.value_type
@@ -377,20 +408,55 @@ def infer_json_types(
     return types
 
 
+def infer_date_types(conn: Any, relation: str, columns: Iterable[str]) -> dict[str, str]:
+    """Types of string columns of a format without a type for dates, as in DuckDB's JSON reader.
+
+    Like :func:`infer_json_types`, for records that are in DuckDB already.
+
+    Args:
+        conn: DuckDB connection.
+        relation: Table expression.
+        columns: VARCHAR columns whose values are strings in the input.
+
+    Returns:
+        Column -> ``date``, ``datetime`` or ``time`` when all its values are, else ``string``.
+    """
+    types = {}
+    with tempfile.TemporaryDirectory(prefix="undatum-") as folder:
+        path = os.path.join(folder, "values.jsonl")
+        for name in columns:
+            values = f"{quote(name)} AS v FROM {relation} WHERE {quote(name)} IS NOT NULL"
+            kind = _json_query_type(conn, path, f"SELECT {values} LIMIT {_DATE_PROBE}")
+            if kind != "string":
+                kind = _json_query_type(conn, path, f"SELECT DISTINCT {values}")
+            types[name] = kind
+    return types
+
+
 def _json_text_type(conn: Any, path: str, texts: list[str]) -> str:
     """The type DuckDB's JSON reader gives a field with these strings; ``path`` is overwritten."""
-    import duckdb
     import pyarrow as pa
 
     try:
         conn.register("__texts", pa.table({"v": pa.array(texts, type=pa.string())}))
-        conn.execute(f"COPY __texts TO {literal(path)} (FORMAT json)")
-        conn.unregister("__texts")
+    except (pa.ArrowException, UnicodeError):  # not text DuckDB can hold
+        return "string"
+    kind = _json_query_type(conn, path, "SELECT v FROM __texts")
+    conn.unregister("__texts")
+    return kind
+
+
+def _json_query_type(conn: Any, path: str, query: str) -> str:
+    """The type DuckDB's JSON reader gives the strings ``v`` of ``query``, written to ``path``."""
+    import duckdb
+
+    try:
+        conn.execute(f"COPY ({query}) TO {literal(path)} (FORMAT json)")
         row = conn.execute(
             f"DESCRIBE SELECT v FROM read_json({literal(path)}, "
             "format='newline_delimited', sample_size=-1)"
         ).fetchall()[0]
-    except (duckdb.Error, pa.ArrowException, UnicodeError):  # not text DuckDB can hold
+    except duckdb.Error:  # not text DuckDB can hold
         return "string"
     return normalize_type(str(row[1]))
 

@@ -16,6 +16,7 @@ from ...common.field_types import (
     infer_value_types,
     merge_kinds,
     parquet_types,
+    value_rules,
 )
 from ...common.parallel import parallel_process_chunks
 from ...common.parallel_workers import (
@@ -29,7 +30,7 @@ from ...common.s3_iterable import open_iterable_with_s3
 from ...constants import DEFAULT_DICT_SHARE
 from ...io import RowSource
 from ...utils import get_option
-from .engine import JSON_LIKE_FORMATS, TYPED_FORMATS, stats_type_names
+from .engine import stats_type_names
 
 logger = logging.getLogger(__name__)
 
@@ -56,7 +57,7 @@ class IterableStatsMixin:
             max_depth=nested_max_depth(options),
         )
         format_id = RowSource(fromfile, options).format_id
-        typed_values = format_id in TYPED_FORMATS or getattr(iterable, "typed_values", False)
+        rules = value_rules(format_id, getattr(iterable, "typed_values", False))
         # The schema of a Parquet file also has the fields and types no value shows
         schema_types: dict[str, str] = {}
         schema = getattr(getattr(iterable, "reader", None), "schema_arrow", None)
@@ -162,9 +163,9 @@ class IterableStatsMixin:
         codes: set[str] = set()
         values = {k: v["uniq"] for k, v in fielddata.items()}
         kinds = {k: v["kinds"] for k, v in fielddata.items()}
-        if typed_values:
+        if rules == "typed":
             types = {k: schema_types.get(k) or merge_kinds(found) for k, found in kinds.items()}
-        elif format_id in JSON_LIKE_FORMATS:
+        elif rules == "json":
             types = infer_json_types(values, kinds)
         else:
             types = infer_value_types(values, codes=codes)

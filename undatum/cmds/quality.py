@@ -173,16 +173,24 @@ def evaluate(
 # ------------------------------------------------------------------ profiling
 
 
-def _load(conn: Any, source: Any) -> None:
-    """Make the records of ``source`` the DuckDB view or table ``data`` (text values)."""
+def _load(conn: Any, source: Any) -> dict[str, set[str]]:
+    """Make the records of ``source`` the DuckDB view or table ``data``.
+
+    Returns:
+        Field -> kinds of its values, when the table holds the text of the values of a typed
+        input; else empty.
+    """
+    kinds: dict[str, set[str]] = {}
     relation = source.duckdb_from()
     if relation is not None:
         conn.execute(f"CREATE VIEW data AS SELECT * FROM {relation}")
-        return
+        return kinds
     import pyarrow as pa
 
+    from ..common.field_types import value_kind
     from ..ops.expr import _text
 
+    typed = False
     columns: list[str] = []
     created = False
     iterator = iter(source)
@@ -203,6 +211,11 @@ def _load(conn: Any, source: Any) -> None:
                 for name in columns
             }
         )
+        if not created:
+            typed = source.value_rules != "text"
+        if typed:
+            for name in columns:
+                kinds.setdefault(name, set()).update(value_kind(r.get(name)) for r in batch)
         conn.register("__batch", table)
         if created:
             conn.execute("INSERT INTO data BY NAME SELECT * FROM __batch")
@@ -212,6 +225,7 @@ def _load(conn: Any, source: Any) -> None:
         conn.unregister("__batch")
     if not created:
         conn.execute("CREATE TABLE data (__empty VARCHAR)")
+    return kinds
 
 
 def profile(
@@ -226,22 +240,18 @@ def profile(
             most values have).
     """
     from ..common.duckdb_config import duckdb_connection
-    from ..common.field_types import infer_text_types, normalize_type, text_condition, value_sql
+    from ..common.field_types import text_condition, value_sql
     from ..io import RowSource
 
     options = options or {}
     source = RowSource(path, options)
-    # CSV and records read by undatum hold text; JSON and Parquet keep their types.
-    text_values = source.duckdb_from() is None or source.format_id in ("csv", "tsv")
     conn = duckdb_connection(options)
     try:
-        _load(conn, source)
+        kinds = _load(conn, source)
         described = conn.sql("DESCRIBE SELECT * FROM data").fetchall()
         schema = {str(r[0]): str(r[1]).upper() for r in described if str(r[0]) != "__empty"}
-        dominant = {name: normalize_type(kind) for name, kind in schema.items()}
-        if text_values:
-            columns = [name for name, kind in schema.items() if kind == "VARCHAR"]
-            dominant.update(infer_text_types(conn, "data", columns))
+        stored, dominant = source.field_types(conn, "data", schema, kinds)
+        text_values = source.value_rules == "text"
         rows = int(conn.execute("SELECT count(*) FROM data").fetchall()[0][0])
         fields: list[FieldQuality] = []
         sql_types = {
@@ -255,16 +265,20 @@ def profile(
         for name, kind in schema.items():
             column = '"' + name.replace('"', '""') + '"'
             text = f"CAST({column} AS VARCHAR)"
-            value = value_sql(text) if kind == "VARCHAR" else column
+            native = stored[name]
+            is_text = kind == "VARCHAR" and native == "string"
+            value = value_sql(text) if is_text else column
             actual = dominant[name]
             target = (expected or {}).get(name) or actual
-            native = normalize_type(kind)
-            if kind != "VARCHAR":
-                if target == native or target == "number" and native == "integer":
+            if target == actual and not text_values:
+                fits = f"count({value})"
+            elif not is_text:
+                if target == "number" and native == "integer":
                     fits = f"count({value})"
                 elif target == "integer" and native == "number":
                     # TRY_CAST rounds fractional numbers instead of validating them.
-                    fits = f"count_if(isfinite({value}) AND {value} = trunc({value}))"
+                    number = f"TRY_CAST({value} AS DOUBLE)" if kind == "VARCHAR" else value
+                    fits = f"count_if(isfinite({number}) AND {number} = trunc({number}))"
                 else:
                     fits = "0"
             elif target == "integer":
