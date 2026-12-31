@@ -60,6 +60,13 @@ by other text are `VARCHAR`.
 [`diff --schema`](/commands/diff#schema-changes) and [`schema-drift`](/commands/schema-drift);
 they take those commands' options.
 
+`num_records` ("Total records") counts the whole file. DuckDB reads CSV, TSV, JSON, JSON Lines and
+Parquet, plain or compressed with gzip or zstd. Other formats and codecs (`.bz2`, `.xz`, `.lz4`,
+`.zip`), compressed Parquet and CSV that is not UTF-8 are read by the Python engine: the fields come
+from the first 100,000 records, and counting a larger file takes as long as `undatum count`. A file
+that cannot be read (`.7z` and `.parquet.zst` files, damaged files) stops the command with an error
+and a non-zero exit code; `--engine duckdb` does not switch to the Python engine and stops as well.
+
 **Supported schema formats:**
 - `yaml` (default) - YAML format with full schema details
 - `json` - JSON format with full schema details
