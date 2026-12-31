@@ -3,6 +3,12 @@ undatum: a command-line tool for data processing. Brings CSV simplicity to JSON 
 
 """
 
+import os
+
+# undatum does not use orjson (see undatum/common/json_text.py), but iterabledata encodes with
+# it when it is installed: by another package, or left over from an older undatum.
+os.environ.setdefault("ITERABLEDATA_JSON_BACKEND", "stdlib")
+
 __version__ = "2.0.1"
 __author__ = "Ivan Begtin"
 __licence__ = "MIT"

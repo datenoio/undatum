@@ -18,8 +18,8 @@ class Undatum < Formula
 
   depends_on "python@3.13"
 
-  # The dependencies are prebuilt wheels: an absolute install name does not fit in the
-  # Mach-O header of some of them (orjson), so their @rpath names stay as they are.
+  # The dependencies are prebuilt wheels: an absolute install name may not fit in the Mach-O
+  # header of some of them, so their @rpath names stay as they are.
   preserve_rpath
 
   def install
