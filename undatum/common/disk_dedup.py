@@ -11,12 +11,14 @@ from typing import Any
 
 import orjson
 
+from .json_encoder import dump_json
+
 logger = logging.getLogger(__name__)
 
 
 def key_blob(key: Any) -> bytes:
     """Serialize a dedup key to a stable bytes value for SQLite storage."""
-    return orjson.dumps(key, default=str)
+    return dump_json(key, default=str)
 
 
 class DiskDeduplicator:
@@ -73,7 +75,7 @@ class DiskDeduplicator:
         for record in records:
             self._count_in += 1
             key = key_blob(key_fn(record))
-            payload = orjson.dumps(record, default=str)
+            payload = dump_json(record, default=str)
             self._conn.execute(
                 "INSERT INTO seen(key, row) VALUES (?, ?) "
                 "ON CONFLICT(key) DO UPDATE SET row = excluded.row",
@@ -96,7 +98,7 @@ class DiskDeduplicator:
         order; the row is ignored for ``keep='first'``.
         """
         for key, row in entries:
-            payload = orjson.dumps(row, default=str) if self.keep == "last" else b""
+            payload = dump_json(row, default=str) if self.keep == "last" else b""
             self._conn.execute("INSERT INTO seen(key, row) VALUES (?, ?)", (key, payload))
             self._count_unique += 1
         self._conn.commit()

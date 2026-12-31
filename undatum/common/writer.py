@@ -14,11 +14,12 @@ import logging
 import os
 import tempfile
 from collections.abc import Callable, Iterable, Iterator
-from contextlib import contextmanager
+from contextlib import contextmanager, nullcontext
 from typing import Any
 
 from .errors import FormatError
 from .format_names import FAST_WRITABLE, format_from_name
+from .json_encoder import orjson_allowed
 from .late_fields import CSV_FORMATS, Columns, header_fields, keep_late_fields
 from .path_utils import is_uri
 
@@ -295,7 +296,8 @@ class RecordSink:
         args = self._args()
         if keys:
             args["keys"] = keys
-        return _open_writer(path, self.format_id, args)
+        with nullcontext() if orjson_allowed() else stdlib_json_encoder():
+            return _open_writer(path, self.format_id, args)
 
     def write_batch(self, records: list[dict[str, Any]]) -> None:
         """Write a batch of records."""

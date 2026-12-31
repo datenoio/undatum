@@ -28,6 +28,7 @@ from ..common.errors import (
     find_similar_files,
 )
 from ..common.filter import match_filter, translate_filter_to_sql
+from ..common.json_encoder import DeclinedByDuckDB
 from ..common.path_utils import validate_file_path
 from ..common.s3_iterable import open_path as open_iterable
 from ..common.writer import (
@@ -112,10 +113,6 @@ def get_iterable_fields_uniq(iterable, fields, dolog=False, dq_instance=None, fi
     return uniqval
 
 
-class _DeclinedByDuckDB(ValueError):
-    """DuckDB would give other values than the Python reader; that engine takes over."""
-
-
 def _duckdb_input(conn: Any, filename, filetype, iterableargs, source=None, columns=None) -> str:
     """The DuckDB ``FROM`` expression of the input; ``conn`` is closed when there is none.
 
@@ -124,13 +121,14 @@ def _duckdb_input(conn: Any, filename, filetype, iterableargs, source=None, colu
 
     Raises:
         ValueError: For inputs DuckDB does not read.
+        DeclinedByDuckDB: For inputs whose values it cannot keep.
     """
     try:
         if source is None:
             return duckdb_read_expr(filename, filetype, iterableargs, all_varchar=True)
         relation = source.duckdb_relation(conn, columns)
         if relation is None:
-            raise _DeclinedByDuckDB(f"DuckDB cannot keep every value of {filename}")
+            raise DeclinedByDuckDB(f"DuckDB cannot keep every value of {filename}")
         return relation
     except BaseException:
         conn.close()
@@ -405,7 +403,7 @@ class Selector:
                     iterableargs=iterableargs,
                     source=source,
                 )
-            except _DeclinedByDuckDB as e:
+            except DeclinedByDuckDB as e:
                 logger.info("uniq: %s", e)
                 detected_engine = "iterable"
             except Exception as e:
@@ -495,7 +493,7 @@ class Selector:
                     iterableargs=iterableargs,
                     source=source,
                 )
-            except _DeclinedByDuckDB as e:
+            except DeclinedByDuckDB as e:
                 logger.info("frequency: %s", e)
                 detected_engine = "iterable"
             except Exception as e:

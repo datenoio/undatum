@@ -87,6 +87,11 @@ All record output goes through `undatum/common/writer.py`:
   stops, row operations fetch the records from DuckDB, and `convert` starts again with
   iterabledata, because mixed JSON values fetched from DuckDB are strings. That output is opened
   in `stdlib_json_encoder`, so that the values of an input cannot send its records to orjson.
+- For the same reason a row command whose JSON input DuckDB declines (`duckdb_relation()` returns
+  `None`: missing keys, mixed types) runs in `without_orjson()`
+  (`undatum/common/json_encoder.py`). `RecordSink` and the temporary files of `sort`, `dedup`,
+  `reverse` and backward `fill` then use Python's `json`; encode new temporary files with
+  `dump_json()`, not `orjson.dumps()`.
 
 ## Configuration
 

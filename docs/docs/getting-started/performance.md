@@ -102,8 +102,9 @@ Details:
 - JSON records with missing keys, or with values of different types in one field, are written by
   the Python engine when the output is JSON, JSON Lines or another format that keeps each
   record's own fields: a DuckDB table would write `null` for a missing key and text for mixed
-  values. That takes longer (1M records with a missing key: `rename` 3.0 s instead of 1.3 s
-  without). For CSV (missing keys) and Parquet DuckDB runs: missing keys are empty or null, and a
+  values. That takes longer (1M records with a missing key: `rename` 4.1 s instead of 1.3 s
+  without). It encodes with Python's `json` module here too, not orjson, which accounts for
+  0.6-1.1 s of that (2.8 s for `sort`). For CSV (missing keys) and Parquet DuckDB runs: missing keys are empty or null, and a
   Parquet column of mixed values is JSON text.
 - ORC and Arrow inputs are read stripe by stripe or batch by batch, so peak memory grows with
   the stripe size (about 400-470 MB for row commands on 1M rows).

@@ -60,13 +60,17 @@ not announced a fix ([Trail of Bits write-up](https://blog.trailofbits.com/2026/
   when it is installed, and undatum installs it. DuckDB writes the file itself when it runs
   the command (`undatum convert data.csv out.jsonl`), without orjson. When `convert` starts in
   DuckDB but the values need the Python engine, it writes them with Python's `json` module, so
-  a crafted input cannot choose orjson that way. `convert --engine python`, and inputs or
-  options DuckDB does not handle, still use orjson. So do the other commands (`rename`,
-  `select`, ...) for JSON input whose records lack keys or mix value types in one field, also
-  with `--engine auto` and `--engine duckdb`;
+  a crafted input cannot choose orjson that way. The same holds for the row commands
+  (`rename`, `select`, `head`, `sort`, `sample`, `dedup`, ...) and `Dataset.write()` when the
+  records of a JSON input lack keys or mix value types in one field. orjson is still used with
+  `--engine python`, for inputs or options DuckDB does not handle, by `uniq` and `frequency`,
+  and when a row command fetches its records from DuckDB: for `.json` output, and for values
+  that DuckDB writes as other text (control characters such as `ESC`, doubles below 1e-4 or
+  from 1e16 on);
 - JSON Lines output of `sql`, `db query` and `apply`;
 - keys and records that `dedup`, `sort`, `reverse` and `fill --strategy backward` hold or
-  write to temporary files.
+  write to temporary files in the Python engine, except for JSON inputs that DuckDB leaves to
+  it because of missing keys or mixed types.
 
 A crafted input file could therefore crash undatum, put data from its memory into the output
 or, at worst, run code. Until orjson is fixed or replaced:

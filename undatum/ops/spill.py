@@ -14,6 +14,8 @@ from typing import Any
 
 import orjson
 
+from ..common.json_encoder import dump_json
+
 # Records kept in memory per chunk before spilling to disk.
 DEFAULT_CHUNK_ROWS = 50_000
 _TAG = "__undatum_spill_type__"
@@ -93,7 +95,7 @@ def _decode(value: Any) -> Any:
 
 
 def _dump(record: Any) -> bytes:
-    return orjson.dumps(_encode(record))
+    return dump_json(_encode(record))
 
 
 def reversed_rows(rows: Iterable[Any], chunk_rows: int = DEFAULT_CHUNK_ROWS) -> Iterator[Any]:

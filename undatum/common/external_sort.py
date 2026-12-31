@@ -11,6 +11,8 @@ from typing import Any
 
 import orjson
 
+from .json_encoder import dump_json
+
 logger = logging.getLogger(__name__)
 
 DEFAULT_RUN_SIZE = 50_000
@@ -22,7 +24,7 @@ def _write_run(records: list[dict], temp_dir: str) -> str:
     os.close(fd)
     with open(path, "wb") as handle:
         for record in records:
-            handle.write(orjson.dumps(record, default=str))
+            handle.write(dump_json(record, default=str))
             handle.write(b"\n")
     return path
 
