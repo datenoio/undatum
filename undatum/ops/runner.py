@@ -8,7 +8,8 @@ from collections.abc import Iterator, Sequence
 from typing import Any
 
 from ..common.engine_selector import validate_engine
-from ..io import RowSource, open_sink
+from ..common.json_columns import Shape, output_shape
+from ..io import RowSource, open_sink, sink_format
 from .base import REGISTRY, Operation
 
 logger = logging.getLogger(__name__)
@@ -139,6 +140,25 @@ def may_fit(steps: Sequence[tuple[Operation[Any], Any]]) -> bool:
     )
 
 
+def json_shape(
+    steps: Sequence[tuple[Operation[Any], Any]], format_id: str | None
+) -> tuple[Shape, int | None]:
+    """``shape`` and ``rows`` of :meth:`RowSource.duckdb_relation` for ``steps``.
+
+    Args:
+        steps: Operations applied to the records.
+        format_id: Format the result is written in.
+    """
+    rows = steps[0][0].rows_read(steps[0][1]) if steps else None
+    shape = output_shape(format_id)
+    if not all(op.missing_is_null(cfg) for op, cfg in steps):
+        return "records", rows
+    if shape == "table" and rows is not None:
+        # The Python writer takes the header from the records read; DuckDB knows more fields.
+        return "records", rows
+    return shape, rows
+
+
 def write_rows(
     rows: Iterator[Any],
     output: str | None,
@@ -180,6 +200,10 @@ def _run_sql(
         if required:
             logger.info("%s: input is not DuckDB-readable; using the Python engine", names)
         return None
+    if any(type(op).to_sql is Operation.to_sql for op, _ in steps):
+        if required:
+            logger.info("%s has no DuckDB form; using the Python engine", names)
+        return None
     holds_all_rows = any(op.sql_holds_all_rows for op, _ in steps)
     if holds_all_rows and not required and not may_fit(steps):
         logger.debug("%s: bounded-memory Python engine (--engine duckdb uses DuckDB)", names)
@@ -193,8 +217,14 @@ def _run_sql(
         # rely on the input order; row transforms are bounded (see WORKLOAD_DEFAULTS).
         conn = duckdb_connection(source.options, "ordered" if holds_all_rows else "row")
         try:
-            relation = source.duckdb_relation(conn)
+            shape, rows = json_shape(steps, sink_format(output, format_out))
+            relation = source.duckdb_relation(conn, shape=shape, rows=rows)
             if relation is None:
+                if required:
+                    logger.info(
+                        "%s: DuckDB cannot keep every value of the input; using the Python engine",
+                        names,
+                    )
                 return None
             query = compose_sql(conn, relation, steps, bounded=not required)
             if query is None:

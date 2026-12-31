@@ -4,10 +4,13 @@ Expressions see typed values. Text columns (all CSV columns, text in other forma
 the first type of BIGINT, DOUBLE, DATE, TIMESTAMP, BOOLEAN that at least 95% of their non-empty
 sampled values convert to; values that do not convert are NULL in the expression. Codes with
 leading zeros (``007``) stay text. Output keeps the original text of existing columns, so
-``--where`` never changes values it does not compute.
+``--where`` never changes values it does not compute. Members of JSON objects (``event.day``)
+are typed as they are, and their text as DATE or TIMESTAMP by the same rule.
 
-DuckDB-readable sources run as one query; other sources are evaluated in batches of records
-registered as Arrow tables, with the same typing, so both engines agree.
+DuckDB-readable sources run as one query. JSON whose records DuckDB cannot reproduce (missing
+keys, values of several types) is evaluated by DuckDB too, while the Python reader supplies the
+records; other sources are evaluated in batches of records registered as Arrow tables, with the
+same typing, so both engines agree.
 
 Expressions may use any scalar SQL function except ``getenv`` / ``current_setting``; subqueries
 and table functions are rejected (an expression cannot read other files).
@@ -23,7 +26,7 @@ from dataclasses import dataclass, field
 from difflib import get_close_matches
 from typing import Any
 
-from ..common.errors import ValidationError
+from ..common.errors import UndatumError, ValidationError
 from ..common.field_types import (
     DUCKDB_TYPES,
     MIN_TYPED_SHARE,
@@ -31,6 +34,7 @@ from ..common.field_types import (
     infer_text_types,
     value_sql,
 )
+from ..common.json_columns import is_json_array
 from .base import Operation, Streaming, quote, register
 
 BATCH_ROWS = 10_000
@@ -125,18 +129,74 @@ def infer_types(
         schema: Column -> DuckDB type; only ``VARCHAR`` columns are inferred.
         min_share: Share of non-empty sampled values that must convert (1.0: all).
     """
-    text = [name for name, kind in schema.items() if kind == "VARCHAR"]
-    types = dict(schema)
+    text = [name for name, kind in schema.items() if kind in ("VARCHAR", "JSON")]
+    types = {name: "VARCHAR" if kind == "JSON" else kind for name, kind in schema.items()}
+    mixed = [name for name in text if schema[name] == "JSON"]
+    if mixed:
+        plain = ", ".join(f"{_plain_sql(name)} AS {quote(name)}" for name in mixed)
+        relation = f"(SELECT * REPLACE ({plain}) FROM {relation})"
     inferred = infer_text_types(conn, relation, text, min_share=min_share, day_first_dates=False)
     for name, kind in inferred.items():
         if kind in TEXT_TYPES:
             types[name] = DUCKDB_TYPES[kind]
+    for name, kind in schema.items():
+        # Only in JSON, whose dates have no type of their own; Parquet members keep theirs.
+        if kind.startswith("STRUCT") and "read_json(" in relation:
+            types[name] = _member_types(conn, relation, name, min_share) or kind
     return types
 
 
-def _value_sql(column: str) -> str:
-    """The value of a text column for typing: trimmed, NULL for placeholders."""
-    return value_sql(column)
+def _member_types(conn: Any, relation: str, column: str, min_share: float) -> str | None:
+    """The type of an object column with its date-like texts as DATE or TIMESTAMP, or ``None``."""
+    paths: list[tuple[str, ...]] = []
+
+    def find(kind: Any, path: tuple[str, ...]) -> None:
+        if kind.id == "struct":
+            for name, child in kind.children:
+                find(child, (*path, name))
+        elif str(kind) == "VARCHAR":
+            paths.append(path)
+
+    kind = conn.sql(f"SELECT {quote(column)} FROM {relation}").types[0]
+    find(kind, (column,))
+    if not paths:
+        return None
+    names = {path: f"m{i}" for i, path in enumerate(paths)}
+    members = ", ".join(f"{'.'.join(map(quote, path))} AS {name}" for path, name in names.items())
+    # The alias keeps "a.b" a member of column a, whatever the relation is called.
+    texts = f"(SELECT {members} FROM (SELECT {quote(column)} FROM {relation}) AS __undatum_t)"
+    inferred = infer_text_types(
+        conn, texts, list(names.values()), min_share=min_share, day_first_dates=False
+    )
+    dates = {
+        path: DUCKDB_TYPES[inferred[name]]
+        for path, name in names.items()
+        if inferred.get(name) in ("date", "datetime")
+    }
+    if not dates:
+        return None
+
+    def build(kind: Any, path: tuple[str, ...]) -> str:
+        if kind.id == "struct":
+            members = (
+                f"{quote(name)} {build(child, (*path, name))}" for name, child in kind.children
+            )
+            return f"STRUCT({', '.join(members)})"
+        return dates.get(path, str(kind))
+
+    return build(kind, (column,))
+
+
+def _plain_sql(name: str) -> str:
+    """The text of a JSON value: strings without quotes, as :func:`_text` gives it."""
+    return f"json_extract_string({quote(name)}, '$')"
+
+
+def _value_sql(name: str, kind: str) -> str:
+    """The value of column ``name`` for typing: text is trimmed, placeholders are NULL."""
+    if kind == "JSON":
+        return value_sql(_plain_sql(name))
+    return value_sql(quote(name)) if kind == "VARCHAR" else quote(name)
 
 
 def build_query(
@@ -146,18 +206,20 @@ def build_query(
     cfg: WhereConfig,
     *,
     index_only: bool = False,
+    ordered: bool = False,
 ) -> str:
     """The DuckDB query of ``cfg`` over ``relation``.
 
     With ``index_only`` the query returns the ``__undatum_i`` column of ``relation`` and the
-    computed columns (the Python engine merges them into the original records).
+    computed columns (the Python engine merges them into the original records), sorted unless
+    ``relation`` is ``ordered`` by it.
     """
     retyped = [name for name in schema if types[name] != schema[name]]
     raw_key = {name: f"c{i}" for i, name in enumerate(retyped)}
     inner_columns = [INDEX] if index_only else []
-    for name in schema:
+    for name, kind in schema.items():
         if name in raw_key:
-            value = _value_sql(quote(name))
+            value = _value_sql(name, kind)
             inner_columns.append(f"TRY_CAST({value} AS {types[name]}) AS {quote(name)}")
         else:
             inner_columns.append(quote(name))
@@ -184,7 +246,7 @@ def build_query(
     query = f"SELECT {', '.join(outputs)} FROM ({inner}) AS __undatum_typed"
     if cfg.where:
         query += f" WHERE ({cfg.where})"
-    if index_only:
+    if index_only and not ordered:
         query += f" ORDER BY {INDEX}"
     return query
 
@@ -232,6 +294,58 @@ def _text(value: Any) -> str | None:
     return str(value)
 
 
+def _json_matches(rows: Any, cfg: WhereConfig) -> Iterator[dict[str, Any]] | None:
+    """The result for a JSON file: DuckDB finds the records, the Python reader supplies them.
+
+    DuckDB sees every field and nested value of the file with one type; the records keep their
+    own fields and values. ``None`` when ``rows`` is no JSON file, or DuckDB does not see the
+    records the Python reader does.
+    """
+    from ..common.duckdb_config import duckdb_connection
+    from ..io import RowSource
+
+    if not isinstance(rows, RowSource) or rows.format_id not in ("json", "jsonl"):
+        return None
+    if not rows.duckdb_readable():
+        return None
+    conn = duckdb_connection(rows.options, "row")
+    try:
+        conn.execute("SET threads = 1")  # results come in input order
+        relation = rows.duckdb_relation(conn, shape="typed")
+        if relation is None or (rows.format_id == "json" and not is_json_array(conn, rows.path)):
+            conn.close()
+            return None
+        described = conn.execute(f"DESCRIBE SELECT * FROM {relation}").fetchall()
+        schema = {str(row[0]): str(row[1]) for row in described}
+        types = infer_types(conn, relation, schema)
+        validate(conn, types, cfg)
+        numbered = f"(SELECT *, row_number() OVER () - 1 AS {INDEX} FROM {relation})"
+        query = build_query(numbered, schema, types, cfg, index_only=True, ordered=True)
+        result = conn.execute(query)
+    except BaseException:
+        conn.close()
+        raise
+    return _merge(conn, result, rows)
+
+
+def _merge(conn: Any, result: Any, rows: Iterable[Any]) -> Iterator[dict[str, Any]]:
+    """The records of ``rows`` at the positions in ``result``, with its computed columns."""
+    names = [column[0] for column in result.description][1:]
+    records = enumerate(rows)
+    try:
+        while batch := result.fetchmany(BATCH_ROWS):
+            for index, *values in batch:
+                record = next((dict(row) for i, row in records if i == index), None)
+                if record is None:
+                    raise UndatumError(
+                        "The input changed while it was read. Run the command again."
+                    )
+                record.update(zip(names, values, strict=True))
+                yield record
+    finally:
+        conn.close()
+
+
 @register
 class Where(Operation[WhereConfig]):
     """SQL row filter and computed columns (DuckDB expressions)."""
@@ -244,6 +358,10 @@ class Where(Operation[WhereConfig]):
 
         from ..common.duckdb_config import duckdb_connection
 
+        matches = _json_matches(rows, cfg)
+        if matches is not None:
+            yield from matches
+            return
         conn = duckdb_connection(workload="row")
         try:
             columns: list[str] = []

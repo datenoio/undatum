@@ -20,6 +20,7 @@ from starlette.requests import Request
 from starlette.responses import JSONResponse
 
 from .. import __version__
+from ..common.command_utils import duckdb_read_expr
 from .api import (
     DEFAULT_ALLOWED_OPS,
     DEFAULT_ORDER_DIRS,
@@ -112,7 +113,7 @@ def build_api_app(
         if fmt == "csv":
             read_expr = f"read_csv_auto('{safe_path}')"
         elif fmt in {"json", "jsonl"}:
-            read_expr = f"read_json_auto('{safe_path}')"
+            read_expr = duckdb_read_expr(path, fmt)
         elif fmt == "parquet":
             read_expr = f"read_parquet('{safe_path}')"
         else:

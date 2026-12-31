@@ -46,6 +46,20 @@ def stdout_format(format_out: str | None = None) -> str:
     return format_out or hint.get() or "jsonl"
 
 
+def sink_format(output: str | None, format_out: str | None = None) -> str | None:
+    """Format in which :func:`open_sink` writes; ``None`` when it cannot be told."""
+    from ..common.errors import UndatumError
+    from ..common.stdio import format_out_override
+    from ..common.writer import resolve_output_format
+
+    if not output:
+        return stdout_format(format_out)
+    try:
+        return resolve_output_format(output, format_out or format_out_override.get())
+    except UndatumError:
+        return None  # opening the sink reports it
+
+
 def open_sink(
     output: str | None,
     format_out: str | None = None,

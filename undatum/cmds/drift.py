@@ -110,7 +110,7 @@ def profile_file(path: str, options: dict[str, Any] | None = None) -> dict[str, 
     source = RowSource(path, options)
     conn = duckdb_connection(options)
     try:
-        relation = source.duckdb_from()
+        relation = source.duckdb_from(rows=SAMPLE_ROWS)
         # CSV and records read by undatum hold text; JSON and Parquet keep their types.
         text_values = relation is None or source.format_id in ("csv", "tsv")
         if relation is None:

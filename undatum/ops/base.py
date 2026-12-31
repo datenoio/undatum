@@ -69,6 +69,18 @@ class Operation(Generic[C]):
         """
         return False
 
+    def rows_read(self, cfg: C) -> int | None:
+        """How many of the first records the operation uses; ``None`` for all."""
+        return None
+
+    def missing_is_null(self, cfg: C) -> bool:
+        """Whether a record that lacks a field gives what the same record with null gives.
+
+        Apart from the lack itself, which formats with fixed columns (CSV, Parquet) do not
+        keep either. The SQL form sees null in both.
+        """
+        return True
+
 
 REGISTRY: dict[str, Operation[Any]] = {}
 

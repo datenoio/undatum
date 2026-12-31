@@ -59,6 +59,12 @@ surfaces that share the same command implementations.
    when possible), and `--on-error raise|skip|warn` with `--error-log`.
 4. Engine: `detect_engine()` picks DuckDB for formats it reads natively and the Python
    (iterabledata) engine otherwise; `--engine` overrides it.
+5. JSON and JSON Lines in DuckDB: `RowSource.duckdb_relation()` calls `json_relation()`
+   (`undatum/common/json_columns.py`), which scans the file and names column types that keep
+   every value, or returns `None` when the records need the Python engine. `shape` says what
+   the output can hold: `records` (JSON-like), `table` (CSV) or `typed` (Parquet, filters,
+   counts). Do not call `read_json_auto` directly for record output: it takes types from a
+   sample and loses later values that do not fit.
 
 ## Write path
 
