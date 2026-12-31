@@ -23,7 +23,6 @@
 - **Pandas** - Data manipulation and analysis
 - **DuckDB** (2.0 LTS line) - In-memory analytics database for SQL, statistics and pushdown
 - **iterabledata** - Streaming multi-format engine (140+ formats; lakehouse/open-data packs in 1.0.18+; prefer ≥1.0.18)
-- **orjson** - Fast JSON parsing
 
 ### Format Support
 - **jsonlines** - JSON Lines format

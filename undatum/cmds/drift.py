@@ -101,7 +101,7 @@ class SchemaDiff:
 def profile_file(path: str, options: dict[str, Any] | None = None) -> dict[str, FieldInfo]:
     """Fields of a data file, inferred from a sample of its records."""
     from ..common.duckdb_config import duckdb_connection
-    from ..common.field_types import infer_text_types, value_sql
+    from ..common.field_types import value_sql
     from ..io import RowSource
 
     if not os.path.exists(path) and "://" not in path:
@@ -110,18 +110,15 @@ def profile_file(path: str, options: dict[str, Any] | None = None) -> dict[str, 
     source = RowSource(path, options)
     conn = duckdb_connection(options)
     try:
-        relation = source.duckdb_from()
-        # CSV and records read by undatum hold text; JSON and Parquet keep their types.
-        text_values = relation is None or source.format_id in ("csv", "tsv")
+        relation = source.duckdb_from(rows=SAMPLE_ROWS)
+        kinds: dict[str, set[str]] = {}
         if relation is None:
-            relation = _register_sample(conn, source)
+            relation, kinds = _register_sample(conn, source)
         else:
             relation = f"(SELECT * FROM {relation} LIMIT {SAMPLE_ROWS})"
         described = conn.sql(f"DESCRIBE SELECT * FROM {relation}").fetchall()
-        types = {str(row[0]): normalize_type(str(row[1])) for row in described}
-        if text_values:
-            text = [str(row[0]) for row in described if str(row[1]).upper() == "VARCHAR"]
-            types.update(infer_text_types(conn, relation, text))
+        columns = {str(row[0]): str(row[1]).upper() for row in described}
+        types = source.field_types(conn, relation, columns, kinds)[1]
         fields: dict[str, FieldInfo] = {}
         for name, kind in types.items():
             column = '"' + name.replace('"', '""') + '"'
@@ -140,11 +137,18 @@ def profile_file(path: str, options: dict[str, Any] | None = None) -> dict[str, 
         conn.close()
 
 
-def _register_sample(conn: Any, source: Any) -> str:
-    """Register a sample of a source DuckDB cannot read; return its relation (text values)."""
+def _register_sample(conn: Any, source: Any) -> tuple[str, dict[str, set[str]]]:
+    """Register a sample of a source DuckDB cannot read.
+
+    Returns:
+        Its relation, which holds the text of the values, and field -> kinds of its values
+        (empty for inputs that are typed from their text).
+    """
     import itertools
 
     import pyarrow as pa
+
+    from ..common.field_types import value_kind
 
     rows = [r for r in itertools.islice(source, SAMPLE_ROWS) if isinstance(r, dict)]
     columns: list[str] = []
@@ -169,10 +173,13 @@ def _register_sample(conn: Any, source: Any) -> str:
         }
     )
     conn.register("__undatum_sample", table)
+    kinds: dict[str, set[str]] = {}
+    if source.value_rules != "text":
+        kinds = {name: {value_kind(row.get(name)) for row in rows} for name in columns}
     renamed = ", ".join(
         f'c{i} AS "{n.replace(chr(34), chr(34) * 2)}"' for i, n in enumerate(columns)
     )
-    return f"(SELECT {renamed or 'NULL AS __empty'} FROM __undatum_sample)"
+    return f"(SELECT {renamed or 'NULL AS __empty'} FROM __undatum_sample)", kinds
 
 
 def load_schema(path: str, options: dict[str, Any] | None = None) -> dict[str, FieldInfo]:

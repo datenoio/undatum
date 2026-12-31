@@ -37,7 +37,7 @@ def count_records(fromfile: str, options: dict[str, Any] | None = None) -> int:
     steps = where_steps(options)
     if steps:
         return _count_where(source, steps, engine)
-    expr = source.duckdb_from() if engine != "python" else None
+    expr = source.duckdb_from(rows=0) if engine != "python" else None
     if engine == "duckdb" and expr is None:
         logger.info("count: DuckDB cannot read %s; reading it with iterabledata", fromfile)
     logger.debug("count: %s with %s", fromfile, "DuckDB" if expr else "iterabledata")
@@ -66,13 +66,14 @@ def _count_where(source: RowSource, steps: list[Any], engine: str) -> int:
     from ..ops import compose_sql, get_operation
 
     resolved = [(get_operation(name), cfg) for name, cfg in steps]
-    relation = source.duckdb_from() if engine != "python" else None
-    if relation is not None:
+    if engine != "python" and source.duckdb_from(rows=0) is not None:
         from ..common.duckdb_config import duckdb_connection
 
         conn = duckdb_connection(source.options)
         try:
-            query = compose_sql(conn, relation, resolved)
+            # Values are only compared, so one type per column is enough.
+            relation = source.duckdb_relation(conn, shape="typed")
+            query = compose_sql(conn, relation, resolved) if relation is not None else None
             if query is not None:
                 row = conn.execute(f"SELECT count(*) FROM ({query})").fetchall()[0]
                 return int(row[0]) if row else 0

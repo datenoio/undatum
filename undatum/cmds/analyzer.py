@@ -36,6 +36,7 @@ from ..common.duckdb_config import duckdb_connection
 from ..common.engine_selector import detect_file_type, is_format_supported_by_duckdb
 from ..common.errors import UndatumError, ValidationError, cli_guidance
 from ..common.format_names import format_from_name
+from ..common.json_layout import json_layout
 from ..common.schema_utils import duckdb_decompose
 from ..common.tables import format_table
 from ..formats.docx import analyze_docx
@@ -532,6 +533,8 @@ def analyze(
         )
         if engine in ("iterable", "python") or table_name or options.get("flatten_nested"):
             use_duckdb = False
+        if use_duckdb and filetype == "json" and json_layout(filename) == "object":
+            use_duckdb, engine = False, "python"  # finds the records inside the object
         if (
             use_duckdb
             and engine == "auto"

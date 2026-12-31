@@ -297,6 +297,9 @@ class Reverse(Operation[ReverseConfig]):
     streaming = Streaming.FULL
     sql_holds_all_rows = True
 
+    def columns(self, names: list[str], cfg: ReverseConfig) -> list[str]:
+        return names
+
     def apply(self, rows: Iterable[Any], cfg: ReverseConfig) -> Iterator[Any]:
         yield from reversed_rows(rows, cfg.chunk_rows)
 
@@ -374,12 +377,15 @@ class Dedup(Operation[DedupConfig]):
     name = "dedup"
     sql_holds_all_rows = True
 
+    def columns(self, names: list[str], cfg: DedupConfig) -> list[str]:
+        return names
+
     def apply(self, rows: Iterable[Any], cfg: DedupConfig) -> Iterator[Any]:
-        from ..common.disk_dedup import DiskDeduplicator, key_blob
+        from ..common.disk_dedup import DiskDeduplicator, key_text
+        from ..common.json_text import to_bytes
 
         def key(row: Any) -> str:
-            # A str copy: orjson's bytes keep a ~1 KB buffer each, too much per key.
-            return key_blob(key_of(row, cfg.keys)).decode()
+            return key_text(key_of(row, cfg.keys))
 
         iterator = iter(rows)
         seen: dict[str, Any] = {}
@@ -398,7 +404,7 @@ class Dedup(Operation[DedupConfig]):
                     yield from seen.values()
                 return
         with DiskDeduplicator(cfg.keep, cfg.temp_dir) as disk:
-            disk.seed((blob.encode(), row) for blob, row in seen.items())
+            disk.seed((to_bytes(blob), row) for blob, row in seen.items())
             seen.clear()
             yield from disk.process(iterator, key_of_fn(cfg.keys))
 

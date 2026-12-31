@@ -6,7 +6,7 @@
   atomic files.
 """
 
-from .sink import RowSink, open_sink
+from .sink import RowSink, open_sink, sink_format
 from .source import RowSource, open_source, side_options
 
-__all__ = ["RowSink", "RowSource", "open_sink", "open_source", "side_options"]
+__all__ = ["RowSink", "RowSource", "open_sink", "open_source", "side_options", "sink_format"]

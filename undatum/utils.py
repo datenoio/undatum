@@ -9,6 +9,7 @@ import decimal
 import re
 import uuid
 from collections import OrderedDict
+from collections.abc import Iterator
 from typing import Any
 
 from . import constants
@@ -312,6 +313,39 @@ def dict_generator(indict: dict[str, Any] | Any, pre: list[str] | None = None):
                 yield pre + [key, value]
     else:
         yield indict
+
+
+# Field that holds the records of a JSON file that are not objects (DuckDB's name for it).
+VALUE_FIELD = "json"
+
+
+def iter_fields(record: Any, prefix: str = "") -> Iterator[tuple[str, Any]]:
+    """Every field of a record with its value, as DuckDB lists the columns of the input.
+
+    Nested objects and lists are fields themselves, followed by the members of the object, or
+    of the objects in the list, as dotted paths. Unlike :func:`dict_generator`, no name is
+    left out, and a record that is not an object is the value of ``VALUE_FIELD``.
+
+    Args:
+        record: Record to walk.
+        prefix: Path of the enclosing object with a trailing dot.
+
+    Yields:
+        ``(field path, value)`` pairs.
+    """
+    if not isinstance(record, dict):
+        if record is not None:
+            yield VALUE_FIELD, record
+        return
+    for key, value in record.items():
+        path = f"{prefix}{key}"
+        yield path, value
+        if isinstance(value, dict):
+            yield from iter_fields(value, f"{path}.")
+        elif isinstance(value, (list, tuple)):
+            for member in value:
+                if isinstance(member, dict):
+                    yield from iter_fields(member, f"{path}.")
 
 
 def guess_int_size(i: int) -> str:

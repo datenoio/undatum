@@ -74,6 +74,10 @@ A column where some values are not numbers stays text; cast it in the expression
 example `TRY_CAST(price AS DOUBLE) > 10`. Placeholders such as `n/a`, `null` and `-` count
 as missing values.
 
+Dates are recognized in ISO notation (`2024-05-01`, `2024-05-01T10:30:00`). Other notations,
+times and UUIDs are text; convert them in the expression, for example
+`year(strptime(day, '%d-%m-%Y')) = 2020` or `CAST(opened AS TIME) < TIME '12:00'`.
+
 ## Detailed walkthroughs
 
 - [Format conversion](/use-cases/format-conversion)

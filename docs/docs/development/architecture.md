@@ -59,6 +59,19 @@ surfaces that share the same command implementations.
    when possible), and `--on-error raise|skip|warn` with `--error-log`.
 4. Engine: `detect_engine()` picks DuckDB for formats it reads natively and the Python
    (iterabledata) engine otherwise; `--engine` overrides it.
+5. JSON and JSON Lines in DuckDB: `RowSource.duckdb_relation()` calls `json_relation()`
+   (`undatum/common/json_columns.py`), which scans the file and names column types that keep
+   every value, or returns `None` when the records need the Python engine. `shape` says what
+   the output can hold: `records` (JSON-like), `table` (CSV) or `typed` (Parquet, filters,
+   counts). Do not call `read_json_auto` directly for record output: it takes types from a
+   sample and loses later values that do not fit. Queries that need DuckDB's own types (`sql`,
+   `stats`, `schema`, `analyze`, the Data API) read with `json_typed_expr()`; the ones that
+   report types without reading every record pass `check_text=True`.
+6. `.json` files that are no array: `json_layout()` (`undatum/common/json_layout.py`) tells one
+   object (`{"items": [...]}`) from JSON Lines. DuckDB would give an object as one record, so
+   `duckdb_from()`, `duckdb_relation()` and `detect_engine()` leave it to the Python reader,
+   which finds the list of records; queries only DuckDB can run (`sql`, `schema`, the Data API)
+   use a copy of those records. JSON Lines are opened with the JSON Lines reader.
 
 ## Write path
 
@@ -66,6 +79,9 @@ All record output goes through `undatum/common/writer.py`:
 
 - `emit_records(records, output)` writes to a file (`write_records` → `RecordSink`) or to
   stdout (`StdoutSink`).
+- Writers are opened through `keep_late_fields()` (`undatum/common/late_fields.py`): CSV, TSV,
+  Parquet and Arrow files get the fields that only later records have, and formats with fixed
+  columns fail on them instead of dropping them. `convert` uses it for iterabledata's converter.
 - Files are written to a temporary sibling and renamed on success; formats iterabledata
   cannot write fail before anything is created.
 - On stdout the format is `--format-out`, else the input's text format (CSV, TSV, JSON,
@@ -74,8 +90,10 @@ All record output goes through `undatum/common/writer.py`:
   Python writer's: `duckdb_copy_keeps_values` checks the column types, and for JSON Lines
   `json_lines_copy_query` also checks the values while they are written. When it declines or
   stops, row operations fetch the records from DuckDB, and `convert` starts again with
-  iterabledata, because mixed JSON values fetched from DuckDB are strings. That output is opened
-  in `stdlib_json_encoder`, so that the values of an input cannot send its records to orjson.
+  iterabledata, because mixed JSON values fetched from DuckDB are strings.
+- JSON is encoded with Python's `json` module: `undatum/common/json_text.py` for text undatum
+  writes itself and for temporary files, iterabledata's `stdlib` backend (selected in
+  `undatum/__init__.py`) for its writers. Do not add orjson (see `SECURITY.md`).
 
 ## Configuration
 

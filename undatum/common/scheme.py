@@ -2,12 +2,12 @@
 
 import csv
 import datetime
+import json
 import logging
 from copy import copy
 from typing import Any
 
 import bson
-import orjson
 
 from .functions import get_dict_value_deep
 
@@ -191,7 +191,7 @@ def generate_scheme_from_file(
             n += 1
             if n > alimit:
                 break
-            datacache.append(orjson.loads(line))
+            datacache.append(json.loads(line))
         if filename:
             source.close()
     elif filetype == "csv":

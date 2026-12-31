@@ -8,8 +8,7 @@ import sys
 from collections import defaultdict
 from typing import Any
 
-import orjson
-
+from ..common import json_text
 from ..common.chunked_io import chunked_reader
 from ..common.command_utils import get_iterable_options, iter_command_rows
 from ..common.errors import (
@@ -232,7 +231,7 @@ class Validator:
         out = open(to_file, "w", encoding="utf8", newline="") if to_file else sys.stdout
         try:
             if mode == "stats":
-                out.write(orjson.dumps(stats, option=orjson.OPT_INDENT_2).decode("utf8"))
+                out.write(json_text.dumps_pretty(stats))
                 out.write("\n")
                 return
             writer = csv.DictWriter(
