@@ -643,6 +643,86 @@ def csv_copy_query(
     return f"SELECT * REPLACE ({replaced}) FROM ({query})"
 
 
+# DuckDB column types whose JSON text is the Python writer's for every value ("NULL": a JSON
+# field without values).
+_JSON_SAFE_TYPES = frozenset(
+    'BOOLEAN TINYINT SMALLINT INTEGER BIGINT HUGEINT UTINYINT USMALLINT UINTEGER UBIGINT "NULL"'.split()
+)
+# Values whose JSON text differs: DuckDB escapes these control characters with upper-case hex
+# digits (\u001B), writes doubles below 1e-4 and from 1e16 on in another notation than the
+# Python writer (whose notation depends on orjson), NaN and infinities by name, and infinite
+# dates as such. The patterns find them in the text of nested values; one that matches other
+# text only costs a second pass.
+_JSON_CONTROL_PATTERN = r"[\x0B\x0E\x0F\x1A-\x1F]"
+_JSON_NESTED_PATTERNS = {"DOUBLE": "nan|inf|e[+-]?[0-9]", "DATE": "infinity"}
+_JSON_STOP = "error('value needs the Python writer')"
+
+
+def _json_leaf_types(kind: Any) -> set[str]:
+    """Names of the scalar types in a DuckDB type; ``MAP`` when its keys are not text."""
+    if kind.id in ("list", "array"):
+        return _json_leaf_types(kind.children[0][1])
+    if kind.id == "struct":
+        return {leaf for _, child in kind.children for leaf in _json_leaf_types(child)}
+    if kind.id == "map":
+        key, value = (child for _, child in kind.children)
+        return _json_leaf_types(value) | ({"VARCHAR"} if str(key) == "VARCHAR" else {"MAP"})
+    return {str(kind)}
+
+
+def _json_lines_value(column: str, kind: Any) -> str | None:
+    """SQL for ``column`` that fails on a value ``COPY`` writes differently, or ``None``."""
+    name = str(kind)
+    if name in _JSON_SAFE_TYPES:
+        return column
+    if name == "DOUBLE":  # the Python writer writes NaN and infinities as null
+        return (
+            f"CASE WHEN {column} = 0 OR (abs({column}) >= 1e-4 AND abs({column}) < 1e16) "
+            f"THEN {column} WHEN isfinite({column}) THEN {_JSON_STOP} END"
+        )
+    if name == "DATE":
+        return f"CASE WHEN isinf({column}) THEN {_JSON_STOP} ELSE {column} END"
+    leaves = _json_leaf_types(kind)
+    if leaves - _JSON_SAFE_TYPES - {"VARCHAR", *_JSON_NESTED_PATTERNS}:
+        return None
+    patterns = [_JSON_CONTROL_PATTERN]
+    patterns += [_JSON_NESTED_PATTERNS[leaf] for leaf in sorted(leaves & {"DOUBLE", "DATE"})]
+    return (
+        f"CASE WHEN regexp_matches(CAST({column} AS VARCHAR), '{'|'.join(patterns)}') "
+        f"THEN {_JSON_STOP} ELSE {column} END"
+    )
+
+
+def json_lines_copy_query(conn: Any, query: str) -> str | None:
+    """``query`` for a DuckDB ``COPY`` to JSON Lines with exactly the Python writer's text.
+
+    The returned query stops with a DuckDB error at the first value ``COPY`` would write as
+    other text (rare control characters, very small and very large doubles, infinite dates).
+
+    Args:
+        conn: DuckDB connection.
+        query: SELECT query whose rows are written.
+
+    Returns:
+        The checked query, or ``None`` when a column type (timestamps, decimals, ...) or name
+        (repeated, or with control characters) needs the Python writer.
+    """
+    relation = conn.sql(query)
+    names = [str(name) for name in relation.columns]
+    if len({name.lower() for name in names}) != len(names):
+        return None  # COPY would number them
+    if any(ord(char) < 0x20 for name in names for char in name):
+        return None
+    columns = []
+    for name, kind in zip(names, relation.types, strict=True):
+        quoted = '"' + name.replace('"', '""') + '"'
+        value = _json_lines_value(quoted, kind)
+        if value is None:
+            return None
+        columns.append(quoted if value == quoted else f"{value} AS {quoted}")
+    return f"SELECT {', '.join(columns)} FROM ({query})"
+
+
 def duckdb_copy_options(path: str) -> str | None:
     """Return the DuckDB ``COPY`` option string for ``path`` or ``None`` if unsupported."""
     if is_uri(path):
@@ -664,7 +744,8 @@ def duckdb_copy_options(path: str) -> str | None:
 def duckdb_copy_to_file(conn: Any, query: str, path: str) -> bool:
     """Write ``query`` results to ``path`` with DuckDB ``COPY`` when the format allows.
 
-    The result is written to a temporary sibling and renamed on success.
+    The result is written to a temporary sibling and renamed on success. JSON Lines have the
+    Python writer's text (see :func:`json_lines_copy_query`).
 
     Args:
         conn: Open DuckDB connection.
@@ -672,15 +753,32 @@ def duckdb_copy_to_file(conn: Any, query: str, path: str) -> bool:
         path: Output path.
 
     Returns:
-        True if the file was written, False if DuckDB cannot write this format natively
-        (the caller should fetch rows and use :func:`write_records`).
+        True if the file was written, False if DuckDB cannot write this format natively, or
+        these records as JSON Lines with the Python writer's text (the caller should fetch
+        rows and use :func:`write_records`).
     """
+    import duckdb
+
     options = duckdb_copy_options(path)
     if options is None:
         return False
-    query = csv_copy_query(conn, query, _extension(path))
+    json_lines = _extension(path) in ("jsonl", "ndjson")
+    if json_lines:
+        checked = json_lines_copy_query(conn, query)
+        if checked is None:
+            return False
+        query = checked
+    else:
+        query = csv_copy_query(conn, query, _extension(path))
     with AtomicFileTarget(path) as stage:
         escaped = stage.target.replace("'", "''")
-        conn.execute(f"COPY ({query}) TO '{escaped}' ({options})")
+        try:
+            conn.execute(f"COPY ({query}) TO '{escaped}' ({options})")
+        except duckdb.Error as exc:
+            if not json_lines:
+                raise
+            # A value COPY writes differently; an unreadable input fails again when fetched.
+            logger.debug("JSON Lines need the Python writer: %s", exc)
+            return False
         stage.commit()
     return True

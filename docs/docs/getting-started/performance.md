@@ -78,6 +78,13 @@ Details:
   space after `:` and `,`). Inputs with timestamps, intervals, decimals, 32-bit floats, UUIDs or
   binary values (and, for CSV output, booleans or nested values) are converted by the Python
   engine, whose text differs for them.
+- Row commands, `sort`, `sample` and `join` write CSV, JSON Lines and Parquet files with one
+  `COPY` when its values are the Python writer's; JSON Lines are byte for byte the same (1M rows:
+  `rename` 1.2 s instead of 2.6 s). Timestamps, times, decimals, 32-bit floats, UUIDs, binary
+  and mixed values go through the Python writer, and so does a file with a value DuckDB writes
+  as other text: control characters such as `ESC`, doubles below 1e-4 or from 1e16 on. DuckDB
+  stops at the first such value and the Python writer starts again. JSON arrays (`.json`) always
+  use the Python writer.
 - ORC and Arrow inputs are read stripe by stripe or batch by batch, so peak memory grows with
   the stripe size (about 400-470 MB for row commands on 1M rows).
 - A spreadsheet's sheet is read whole by fastexcel, for either engine (100k rows: `convert` to

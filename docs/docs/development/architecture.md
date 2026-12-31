@@ -70,7 +70,9 @@ All record output goes through `undatum/common/writer.py`:
   cannot write fail before anything is created.
 - On stdout the format is `--format-out`, else the input's text format (CSV, TSV, JSON,
   JSON Lines), else JSON Lines. Binary formats are refused on a terminal.
-- DuckDB paths write with `COPY ... TO` (`duckdb_copy_to_file`).
+- DuckDB paths write with `COPY ... TO` (`duckdb_copy_to_file`) where the result equals the
+  Python writer's: `duckdb_copy_keeps_values` checks the column types, and for JSON Lines
+  `json_lines_copy_query` also checks the values while they are written.
 
 ## Configuration
 
