@@ -18,7 +18,7 @@ from typing import Any
 
 from .errors import FormatError
 from .format_names import FAST_WRITABLE, format_from_name
-from .late_fields import keep_late_fields
+from .late_fields import CSV_FORMATS, Columns, header_fields, keep_late_fields
 from .path_utils import is_uri
 
 logger = logging.getLogger(__name__)
@@ -248,6 +248,9 @@ class RecordSink:
     for every later field too (see :mod:`undatum.common.late_fields`). Use it as a context
     manager: the file is published on normal exit and discarded on an exception.
 
+    ``columns`` gives CSV and TSV files the columns of the operation's result when
+    ``fieldnames`` is not given (see :meth:`undatum.ops.base.Operation.columns`).
+
     Example:
         >>> with RecordSink("out.parquet") as sink:
         ...     sink.write_batch([{"a": 1}, {"a": 2}])
@@ -259,10 +262,12 @@ class RecordSink:
         fieldnames: list[str] | None = None,
         format_out: str | None = None,
         iterableargs: dict[str, Any] | None = None,
+        columns: Columns | None = None,
     ):
         self.path = path
         self.format_id = resolve_output_format(path, format_out)
         self.fieldnames = list(fieldnames) if fieldnames else None
+        self._columns = columns if self.format_id in CSV_FORMATS and not fieldnames else None
         self.format_out = format_out
         self.iterableargs = iterableargs or {}
         self.count = 0
@@ -299,8 +304,8 @@ class RecordSink:
             return
         if self._writer is None:
             if self.fieldnames is None and _is_flat_only(self.format_id):
-                self.fieldnames = collect_fieldnames(records)
-            self._writer = keep_late_fields(self._open, self._target)
+                self.fieldnames = header_fields(self._columns, collect_fieldnames(records))
+            self._writer = keep_late_fields(self._open, self._target, self._columns)
         self._writer.write_bulk([normalize_for_json(record) for record in records])
         self.count += len(records)
 
@@ -313,7 +318,7 @@ class RecordSink:
             self._stage.commit()
             return
         if self._writer is None:
-            self._writer = self._open(self._target)
+            self._writer = self._open(self._target, header_fields(self._columns, ()))
         self._writer.close()
         self._writer = None
         if self._stage:
@@ -357,6 +362,7 @@ def write_records(
     format_out: str | None = None,
     iterableargs: dict[str, Any] | None = None,
     batch_size: int = 1000,
+    columns: Columns | None = None,
 ) -> int:
     """Write records to ``path`` in the format implied by its extension.
 
@@ -369,6 +375,7 @@ def write_records(
         format_out: Explicit output format id.
         iterableargs: Extra writer options passed to iterabledata.
         batch_size: Number of records per ``write_bulk`` call.
+        columns: Columns of CSV and TSV files (see :class:`RecordSink`).
 
     Returns:
         Number of records written.
@@ -377,8 +384,8 @@ def write_records(
         FormatError: If the output format cannot be written.
     """
     if fieldnames is None and isinstance(records, (list, tuple)):
-        fieldnames = collect_fieldnames(records)
-    with RecordSink(path, fieldnames, format_out, iterableargs) as sink:
+        fieldnames = header_fields(columns, collect_fieldnames(records))
+    with RecordSink(path, fieldnames, format_out, iterableargs, columns) as sink:
         iterator = iter(records)
         while True:
             batch = list(itertools.islice(iterator, batch_size))
@@ -526,6 +533,7 @@ def emit_records(
     fieldnames: list[str] | None = None,
     format_out: str | None = None,
     stdout_format: str | None = None,
+    columns: Columns | None = None,
 ) -> int:
     """Write command results to ``to_file`` or, when it is empty, to stdout.
 
@@ -539,6 +547,7 @@ def emit_records(
         fieldnames: Column order for flat formats.
         format_out: Explicit output format id.
         stdout_format: Format forced by the command for stdout.
+        columns: Columns of CSV and TSV files (see :class:`RecordSink`).
 
     Returns:
         Number of records written.
@@ -552,6 +561,7 @@ def emit_records(
             records,
             fieldnames=fieldnames,
             format_out=format_out or format_out_override.get(),
+            columns=columns,
         )
 
     fmt = stdout_format or format_out or stdout_format_hint.get() or "jsonl"

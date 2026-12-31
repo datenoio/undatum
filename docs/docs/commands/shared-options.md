@@ -46,8 +46,8 @@ CSV/TSV stdout includes the fields found in the first batch. If later records in
 additional fields, the command exits with an error instead of dropping those values.
 Use `-O jsonl` for records with varying fields, or `select --fields` to choose fixed columns.
 
-CSV and TSV files have a column for every field, in the order in which the fields first appear;
-records without a field have an empty cell. When a new field appears late, the Python engine
+CSV and TSV files have a column for every field, in the order in which the fields first appear in
+the input; records without a field have an empty cell. When a new field appears late, the Python engine
 writes the records before it a second time, which needs disk space for a second copy of the
 output (uncompressed) while the command runs.
 

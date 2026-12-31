@@ -69,6 +69,15 @@ class Operation(Generic[C]):
         """
         return False
 
+    def columns(self, names: list[str], cfg: C) -> list[str] | None:
+        """Columns the SQL form gives for the input columns ``names``, in its order.
+
+        The Python engine writes them to CSV files, where the records alone do not tell the
+        columns: an operation that drops, reorders or extends records. ``None`` (the default)
+        takes the fields of the records written.
+        """
+        return None
+
     def rows_read(self, cfg: C) -> int | None:
         """How many of the first records the operation uses; ``None`` for all."""
         return None

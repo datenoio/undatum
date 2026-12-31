@@ -425,6 +425,78 @@ def test_engines_write_the_same_csv(tmp_path, small_batches, command, mixed, eng
     assert _leftovers(tmp_path) == []
 
 
+# Operations that drop, reorder or extend records: the columns are those of the input, as in
+# DuckDB, not the fields of the records in the order in which they are written.
+COLUMNS = {
+    "where": (["convert", "{in}", "{out}", "--where", "n < 3"], "n,b,z,y"),
+    "where none": (["convert", "{in}", "{out}", "--where", "n < 0"], "n,b,z,y"),
+    "add": (["convert", "{in}", "{out}", "--add", "total = n + 1"], "n,b,z,y,total"),
+    "add in place": (["convert", "{in}", "{out}", "--add", "z = coalesce(z, 0)"], "n,b,z,y"),
+    "select": (["select", "{in}", "--where", "n > 30", "--output", "{out}"], "n,b,z,y"),
+    "sort": (
+        ["sort", "{in}", "--by", "n", "--numeric", "n", "--desc", "--output", "{out}"],
+        "n,b,z,y",
+    ),
+    "reverse": (["reverse", "{in}", "--output", "{out}"], "n,b,z,y"),
+}
+
+
+@pytest.mark.parametrize("start", [2, 25], ids=["early field", "late field"])
+@pytest.mark.parametrize("command", sorted(COLUMNS))
+def test_engines_write_the_same_csv_columns(tmp_path, small_batches, command, start):
+    records = [{"n": n, "b": "x"} if n < start else {"z": n, "n": n, "b": "y"} for n in range(40)]
+    records[35]["y"] = 1
+    source = _jsonl(tmp_path / "in.jsonl", records)
+    argv, header = COLUMNS[command]
+    texts = {}
+    for engine in ("duckdb", "python"):
+        output = tmp_path / f"{engine}.csv"
+        values = {"{in}": source, "{out}": str(output)}
+        result = runner.invoke(app, [*(values.get(a, a) for a in argv), "--engine", engine])
+        assert result.exit_code == 0, result.output
+        texts[engine] = output.read_bytes().decode()
+    assert texts["python"].splitlines()[0] == header
+    assert texts["python"] == texts["duckdb"]
+
+
+@pytest.mark.parametrize("step", ["_decompress", "GrowingCsvWriter._join_parts"])
+def test_failure_while_the_header_is_rewritten_leaves_no_file(
+    tmp_path, small_batches, monkeypatch, step
+):
+    def fail(*args):
+        raise OSError("No space left on device")
+
+    source = _jsonl(tmp_path / "in.jsonl", [*({"n": n} for n in range(39)), {"n": 0, "late": 1}])
+    monkeypatch.setattr(f"undatum.common.late_fields.{step}", fail)
+    argv = ["dedup", source, "--key-fields", "n", "--output", str(tmp_path / "out.csv.gz")]
+    result = runner.invoke(app, [*argv, "--engine", "python"])
+    assert result.exit_code != 0
+    assert os.listdir(tmp_path) == ["in.jsonl"]
+
+
+@pytest.mark.parametrize("extension", ["csv", "csv.gz"])
+def test_header_has_fields_that_only_dropped_records_have(tmp_path, small_batches, extension):
+    source = _jsonl(tmp_path / "in.jsonl", [*({"n": n} for n in range(39)), {"late": 1, "n": 0}])
+    output = tmp_path / f"out.{extension}"
+    argv = ["dedup", source, "--key-fields", "n", "--output", str(output), "--engine", "python"]
+    result = runner.invoke(app, argv)
+    assert result.exit_code == 0, result.output
+    data = output.read_bytes()
+    lines = (gzip.decompress(data) if extension.endswith("gz") else data).decode().split("\r\n")
+    assert lines == ["n,late", *(f"{n}," for n in range(39)), ""]
+    assert sorted(os.listdir(tmp_path)) == ["in.jsonl", output.name]
+
+
+def test_external_sort_keeps_the_column_order(tmp_path, monkeypatch):
+    monkeypatch.setattr("undatum.cmds.sorter.DEFAULT_RUN_SIZE", 2)
+    source = _jsonl(tmp_path / "in.jsonl", [{"n": 1}, {"n": 2}, {"z": 1, "n": 3}])
+    output = tmp_path / "out.csv"
+    argv = ["sort", source, "--by", "n", "--desc", "--low-memory"]
+    result = runner.invoke(app, [*argv, "--engine", "python", "--output", str(output)])
+    assert result.exit_code == 0, result.output
+    assert output.read_bytes() == b"n,z\r\n3,1\r\n2,\r\n1,\r\n"
+
+
 def test_partitioned_csv_keeps_late_fields(tmp_path):
     records = [{"k": "a", "n": n, **({"z": n} if n >= 2500 else {})} for n in range(3000)]
     source = _jsonl(tmp_path / "in.jsonl", records)

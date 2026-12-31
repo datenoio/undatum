@@ -16,6 +16,7 @@ from ..common.command_utils import (
 )
 from ..common.format_names import format_from_name
 from ..common.json_columns import Shape, json_relation
+from ..common.late_fields import track_fields
 
 logger = logging.getLogger(__name__)
 
@@ -43,6 +44,8 @@ class RowSource:
 
     path: str
     options: dict[str, Any] = field(default_factory=dict)
+    # Fields of the records read so far, in the order in which they first appear.
+    fields: dict[str, None] = field(default_factory=dict, init=False, repr=False, compare=False)
     # A spreadsheet's sheet, read once (fastexcel parses the whole sheet).
     _sheet: Any = field(default=None, init=False, repr=False, compare=False)
 
@@ -51,7 +54,7 @@ class RowSource:
 
         iterable = open_path(self.path, mode="r", iterableargs=get_iterable_options(self.options))
         try:
-            yield from iter_command_rows(iterable, self.options)
+            yield from track_fields(iter_command_rows(iterable, self.options), self.fields)
         finally:
             iterable.close()
 

@@ -24,7 +24,7 @@ import os
 import shutil
 import tempfile
 import threading
-from collections.abc import Callable, Iterator
+from collections.abc import Callable, Iterable, Iterator
 from contextlib import contextmanager
 from typing import Any
 
@@ -53,13 +53,34 @@ PART_PREFIX = ".undatum-part-"
 READ_BACK_ROWS = 10_000
 
 
-def keep_late_fields(open_writer: Callable[..., Any], target: str) -> Any:
+#: Columns of the output in their order, as far as the input read so far tells them.
+Columns = Callable[[], "list[str] | None"]
+
+
+def track_fields(records: Iterable[Any], fields: dict[str, None]) -> Iterator[Any]:
+    """Yield ``records``; ``fields`` gets their field names in the order they first appear."""
+    for record in records:
+        if isinstance(record, dict) and not record.keys() <= fields.keys():
+            fields.update(dict.fromkeys(record))
+        yield record
+
+
+def header_fields(columns: Columns | None, names: Iterable[str]) -> list[str]:
+    """The ``columns`` known so far, then the other ``names`` of the records written."""
+    known = columns() if columns is not None else None
+    return list(dict.fromkeys([*(known or ()), *names]))
+
+
+def keep_late_fields(
+    open_writer: Callable[..., Any], target: str, columns: Columns | None = None
+) -> Any:
     """Open a writer for ``target`` that never drops a field silently.
 
     Args:
         open_writer: Opens an iterabledata writer for a path. Called again for ``target``
             when the columns of the file grow, for CSV with the header as second argument.
         target: Output path or URI.
+        columns: Columns that CSV output has first, whether the records written have them or not.
 
     Returns:
         A writer with ``write_bulk`` and ``close``: a wrapper, or iterabledata's own writer
@@ -70,7 +91,7 @@ def keep_late_fields(open_writer: Callable[..., Any], target: str) -> Any:
     if format_id in ARROW_FORMATS:
         return GrowingArrowWriter(open_writer, target, writer, format_id)
     if format_id in CSV_FORMATS:
-        return GrowingCsvWriter(open_writer, target, writer, format_id)
+        return GrowingCsvWriter(open_writer, target, writer, format_id, columns)
     if format_id in FIRST_RECORD_FORMATS:
         return FixedFieldsWriter(writer, format_id)
     return writer
@@ -358,11 +379,20 @@ class GrowingCsvWriter(_GrowingWriter):
     The header holds the fields in the order in which they first appear, as DuckDB names the
     columns of JSON, and earlier records have empty cells for later fields. All records from the
     first late field on go to one further part, whose rows have as many cells as there were
-    fields when they were written.
+    fields when they were written. ``columns`` come first in the header (see
+    :func:`header_fields`).
     """
 
-    def __init__(self, open_writer: Callable[..., Any], target: str, writer: Any, format_id: str):
+    def __init__(
+        self,
+        open_writer: Callable[..., Any],
+        target: str,
+        writer: Any,
+        format_id: str,
+        columns: Columns | None = None,
+    ):
         super().__init__(open_writer, target, writer, format_id)
+        self._columns = columns
         # A writer opened without a header takes it from the first record it gets.
         self._has_header = writer.keys is not None
         self._fields: dict[str, None] = dict.fromkeys(writer.keys or ())
@@ -397,6 +427,17 @@ class GrowingCsvWriter(_GrowingWriter):
             self._failed = True
             raise
 
+    def close(self) -> None:
+        """Finish the output file, writing it again when its header is not the final one."""
+        if not self._failed and self._has_header and self._writer is not None:
+            if header_fields(self._columns, self._fields) != list(self._fields):
+                try:
+                    self._first_part = self._take_output()
+                except BaseException:
+                    self.discard()
+                    raise
+        super().close()
+
     def _write_rows(self, records: list[dict[str, Any]]) -> None:
         """Add ``records`` to the later part."""
         if self._rows is None:
@@ -425,7 +466,7 @@ class GrowingCsvWriter(_GrowingWriter):
             part, self._part = self._part, None
             part.close()
         fields = list(self._fields)
-        writer = self._open_writer(self._target, fields)
+        writer = self._open_writer(self._target, header_fields(self._columns, fields))
         try:
             with _long_cells():
                 for path in self._parts:
