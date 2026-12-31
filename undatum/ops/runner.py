@@ -9,6 +9,7 @@ from typing import Any
 
 from ..common.engine_selector import validate_engine
 from ..common.json_columns import Shape, output_shape
+from ..common.late_fields import Columns
 from ..io import RowSource, open_sink, sink_format
 from .base import REGISTRY, Operation
 
@@ -102,7 +103,16 @@ def run_steps(
     rows: Any = source
     for op, cfg in resolved:
         rows = op.apply(rows, cfg)
-    return write_rows(iter(rows), output, format_out=format_out, fieldnames=fieldnames)
+
+    def columns() -> list[str] | None:
+        names: list[str] | None = list(source.fields)
+        for op, cfg in resolved:
+            names = op.columns(names, cfg) if names is not None else None
+        return names
+
+    return write_rows(
+        iter(rows), output, format_out=format_out, fieldnames=fieldnames, columns=columns
+    )
 
 
 def compose_sql(
@@ -165,12 +175,14 @@ def write_rows(
     *,
     format_out: str | None = None,
     fieldnames: list[str] | None = None,
+    columns: Columns | None = None,
 ) -> int:
     """Write ``rows`` in batches to ``output`` (or stdout); remove a partial file on error.
 
-    The sinks convert values for JSON (``normalize_for_json``).
+    The sinks convert values for JSON (``normalize_for_json``). ``columns`` are the columns of
+    CSV files without ``fieldnames`` (see :meth:`~undatum.ops.base.Operation.columns`).
     """
-    sink = open_sink(output, format_out=format_out, fieldnames=fieldnames)
+    sink = open_sink(output, format_out=format_out, fieldnames=fieldnames, columns=columns)
     count = 0
     try:
         while True:
@@ -179,10 +191,10 @@ def write_rows(
                 break
             sink.write_batch(batch)
             count += len(batch)
+        sink.close()  # may still write: late fields are joined here
     except BaseException:
         sink.abort()
         raise
-    sink.close()
     return count
 
 

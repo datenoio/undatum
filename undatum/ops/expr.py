@@ -317,6 +317,7 @@ def _json_matches(rows: Any, cfg: WhereConfig) -> Iterator[dict[str, Any]] | Non
             return None
         described = conn.execute(f"DESCRIBE SELECT * FROM {relation}").fetchall()
         schema = {str(row[0]): str(row[1]) for row in described}
+        rows.fields.update(dict.fromkeys(schema))  # reading stops at the last match
         types = infer_types(conn, relation, schema)
         validate(conn, types, cfg)
         numbered = f"(SELECT *, row_number() OVER () - 1 AS {INDEX} FROM {relation})"
@@ -352,6 +353,9 @@ class Where(Operation[WhereConfig]):
 
     name = "where"
     streaming = Streaming.ROW
+
+    def columns(self, names: list[str], cfg: WhereConfig) -> list[str]:
+        return list(dict.fromkeys([*names, *(parse_add(spec)[0] for spec in cfg.add)]))
 
     def apply(self, rows: Iterable[Any], cfg: WhereConfig) -> Iterator[Any]:
         import pyarrow as pa

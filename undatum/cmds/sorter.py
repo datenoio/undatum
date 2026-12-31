@@ -19,6 +19,7 @@ from ..common.errors import (
 )
 from ..common.external_sort import DEFAULT_RUN_SIZE, external_merge_sort
 from ..common.json_columns import output_shape
+from ..common.late_fields import track_fields
 from ..common.path_utils import validate_file_path
 from ..common.s3_iterable import open_path as open_iterable
 from ..common.writer import emit_records
@@ -103,6 +104,8 @@ class Sorter:
 
         # Initialize items for output handling
         items = []
+        # CSV columns keep the order of the input, as in DuckDB, not of the sorted records
+        fields: dict[str, None] = {}
 
         if detected_engine == "duckdb":
             try:
@@ -152,7 +155,7 @@ class Sorter:
 
             iterable = open_iterable(fromfile, mode="r", iterableargs=iterableargs)
             try:
-                records = iter_command_rows(iterable, options)
+                records = track_fields(iter_command_rows(iterable, options), fields)
                 if low_memory:
                     logger.info(
                         "sort: using external merge sort (--low-memory, run_size=%s)", run_size
@@ -164,7 +167,7 @@ class Sorter:
                         run_size=run_size,
                         temp_dir=temp_dir,
                     )
-                    _write_sorted_stream(sorted_iter, to_file)
+                    _write_sorted_stream(sorted_iter, to_file, fields)
                     return
 
                 buffered = []
@@ -187,7 +190,7 @@ class Sorter:
                             run_size=run_size,
                             temp_dir=temp_dir,
                         )
-                        _write_sorted_stream(sorted_iter, to_file)
+                        _write_sorted_stream(sorted_iter, to_file, fields)
                         return
 
                 buffered.sort(key=key_fn, reverse=reverse)
@@ -196,11 +199,11 @@ class Sorter:
             finally:
                 iterable.close()
 
-        emit_records(items, to_file)
+        emit_records(items, to_file, columns=lambda: list(fields))
 
 
-def _write_sorted_stream(sorted_iter, to_file):
+def _write_sorted_stream(sorted_iter, to_file, fields):
     """Stream sorted records to output without materializing the full list."""
     records = (_normalize_for_json(item) for item in sorted_iter)
-    count = emit_records(records, to_file)
+    count = emit_records(records, to_file, columns=lambda: list(fields))
     logger.debug("sort: wrote %d records via external merge", count)
