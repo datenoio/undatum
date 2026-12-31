@@ -132,3 +132,137 @@ def test_times_survive_conversion_to_json_lines(tmp_path, engine):
     source = tmp_path / "times.parquet"
     duckdb.sql(f"COPY (SELECT TIME '10:00:00.123456' AS at) TO '{source}' (FORMAT parquet)")
     assert _convert(source, tmp_path / "out.jsonl", engine) == [{"at": "10:00:00.123456"}]
+
+
+# Values COPY writes as other JSON text than the Python engine, or as no JSON at all (NaN).
+JSON_TEXT_VALUES = {
+    "nan": ("'nan'::DOUBLE", "null"),
+    "infinity": ("'-inf'::DOUBLE", "null"),
+    "time": ("TIME '10:30:00.5'", '"10:30:00.500000"'),
+    "nested_timestamp": (
+        "{'at': TIMESTAMP '2020-01-02 03:04:05'}",
+        '{"at":"2020-01-02T03:04:05"}',
+    ),
+    "nested_nan": ("{'x': ['nan'::DOUBLE, 1.5]}", '{"x":[null,1.5]}'),
+    "nested_time": ("[TIME '10:30:00.5']", '["10:30:00.500000"]'),
+    "nested_binary": ("{'b': 'ab'::BLOB}", '{"b":"YWI="}'),
+    "large_double": ("1e16::DOUBLE", "1e+16"),
+    "control_character": ("chr(27) || '[1m'", '"\\u001b[1m"'),
+}
+
+
+def _parquet_value(tmp_path, expr):
+    import duckdb
+
+    source = tmp_path / "value.parquet"
+    query = f"SELECT 1 AS n, {expr} AS v UNION ALL SELECT 2, NULL ORDER BY n"
+    duckdb.sql(f"COPY ({query}) TO '{source}' (FORMAT parquet)")
+    return source
+
+
+def _strict_json(text):
+    def reject(constant):
+        raise AssertionError(f"{constant} is not JSON")
+
+    return json.loads(text, parse_constant=reject)
+
+
+@pytest.mark.parametrize("engine", ["auto", "duckdb"])
+@pytest.mark.parametrize("name", sorted(JSON_TEXT_VALUES))
+def test_json_lines_have_the_python_engines_text(tmp_path, caplog, name, engine):
+    expr, text = JSON_TEXT_VALUES[name]
+    source = _parquet_value(tmp_path, expr)
+    _convert(source, tmp_path / "python.jsonl", "python")
+    with caplog.at_level("WARNING", logger="undatum"):
+        _convert(source, tmp_path / "out.jsonl", engine)
+    written = (tmp_path / "out.jsonl").read_text(encoding="utf8")
+    assert written == (tmp_path / "python.jsonl").read_text(encoding="utf8")
+    assert written == f'{{"n":1,"v":{text}}}\n{{"n":2,"v":null}}\n'
+    assert not caplog.messages  # the Python engine takes over without a warning
+
+
+@pytest.mark.parametrize("engine", ["auto", "duckdb"])
+@pytest.mark.parametrize("name", sorted(JSON_TEXT_VALUES))
+def test_json_arrays_have_the_python_engines_values(tmp_path, name, engine):
+    # Only the space between records differs: COPY puts each one on its own line.
+    source = _parquet_value(tmp_path, JSON_TEXT_VALUES[name][0])
+    _convert(source, tmp_path / "python.json", "python")
+    _convert(source, tmp_path / "out.json", engine)
+    written = _strict_json((tmp_path / "out.json").read_text(encoding="utf8"))
+    assert written == _strict_json((tmp_path / "python.json").read_text(encoding="utf8"))
+
+
+@pytest.mark.parametrize("output", ["jsonl", "json"])
+def test_not_a_number_is_written_by_duckdb(tmp_path, caplog, output):
+    source = _parquet_value(tmp_path, "'nan'::DOUBLE")
+    with caplog.at_level("INFO", logger="undatum.cmds.converter"):
+        records = _convert(source, tmp_path / f"out.{output}", "auto")
+    assert any("written by DuckDB" in message for message in caplog.messages)
+    assert records == [{"n": 1, "v": None}, {"n": 2, "v": None}]
+
+
+@pytest.mark.parametrize("output", ["jsonl", "json"])
+@pytest.mark.parametrize(
+    "lines",
+    [
+        ['{"v":1}', '{"v":"x"}', '{"v":{"b":1.0,"c":[1,"y"]}}', '{"v":[1,2]}', '{"v":null}'],
+        ['{"v":{"day":"31-12-2020"}}'],
+        ['{"v":["31-12-2020"]}'],
+        ['{"v":{"at":"10:30"}}'],
+        ['{"v":{"x":1}}', '{"v":{"x":"\\u001b"}}'],
+    ],
+    ids=["mixed_types", "nested_date", "date_list", "nested_time", "control_character"],
+)
+def test_json_values_keep_their_type_and_text(tmp_path, lines, output):
+    # DuckDB reads mixed values as its JSON type and date-like strings as dates.
+    source = tmp_path / "in.jsonl"
+    source.write_text("\n".join(lines) + "\n", encoding="utf8")
+    records = _convert(source, tmp_path / f"out.{output}", "auto")
+    assert records == [json.loads(line) for line in lines]
+    if output == "jsonl":
+        assert (tmp_path / "out.jsonl").read_bytes() == source.read_bytes()
+
+
+@pytest.mark.parametrize("engine", ["auto", "duckdb"])
+def test_small_doubles_have_the_python_engines_value(tmp_path, engine):
+    # The one difference in text: without orjson 1e-5 is written as 1e-05, not 0.00001.
+    source = _parquet_value(tmp_path, "1e-5::DOUBLE")
+    expected = _convert(source, tmp_path / "python.jsonl", "python")
+    assert _convert(source, tmp_path / "out.jsonl", engine) == expected
+    assert expected[0]["v"] == 1e-5
+    assert (tmp_path / "out.jsonl").read_text().splitlines()[0] == '{"n":1,"v":1e-05}'
+
+
+@pytest.mark.parametrize("extra", [[], ["--threads", "2"]], ids=["one_process", "workers"])
+@pytest.mark.parametrize("output", ["jsonl", "json"])
+@pytest.mark.parametrize(
+    "lines",
+    [
+        ['{"v":[[1],[2]],"s":1}', '{"v":[[3]],"s":"x"}'],
+        ['{"v":[[1],[2]],"s":"\\u001b"}'],
+        ['{"v":[[1],[2]],"s":{"at":"10:30"}}'],
+    ],
+    ids=["mixed_types", "control_character", "nested_time"],
+)
+def test_files_duckdb_leaves_to_python_do_not_reach_orjson(
+    tmp_path, monkeypatch, caplog, lines, output, extra
+):
+    # orjson.dumps() has memory errors without a fixed release (SECURITY.md), and the values of
+    # the input decide whether DuckDB writes the file.
+    import orjson
+    from iterable.helpers import jsonbackend
+
+    def refuse(*args, **kwargs):
+        raise AssertionError("orjson.dumps() was called")
+
+    backends = jsonbackend.backends()
+    monkeypatch.setattr(orjson, "dumps", refuse)
+    source = tmp_path / "in.jsonl"
+    source.write_text("\n".join(lines) + "\n", encoding="utf8")
+    target = tmp_path / f"out.{output}"
+    with caplog.at_level("WARNING", logger="undatum"):
+        result = runner.invoke(app, ["convert", str(source), str(target), *extra])
+    assert result.exit_code == 0, result.output
+    assert not caplog.messages  # the workers' path did not fail and start again without them
+    assert _read_output(target) == [json.loads(line) for line in lines]
+    assert jsonbackend.backends() == backends  # other writers keep their encoder
