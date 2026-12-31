@@ -12,7 +12,7 @@ from collections.abc import Iterable, Iterator
 from decimal import Decimal
 from typing import Any
 
-import orjson
+from ..common import json_text
 
 # Records kept in memory per chunk before spilling to disk.
 DEFAULT_CHUNK_ROWS = 50_000
@@ -93,7 +93,7 @@ def _decode(value: Any) -> Any:
 
 
 def _dump(record: Any) -> bytes:
-    return orjson.dumps(_encode(record))
+    return json_text.to_bytes(json_text.dumps(_encode(record)))
 
 
 def reversed_rows(rows: Iterable[Any], chunk_rows: int = DEFAULT_CHUNK_ROWS) -> Iterator[Any]:
@@ -124,7 +124,7 @@ def reversed_rows(rows: Iterable[Any], chunk_rows: int = DEFAULT_CHUNK_ROWS) -> 
             with open(path, "rb") as handle:
                 lines = handle.read().splitlines()
             for line in reversed(lines):
-                yield _decode(orjson.loads(line))
+                yield _decode(json_text.loads(line))
             os.remove(path)
     finally:
         for path in spilled:
