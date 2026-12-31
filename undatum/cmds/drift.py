@@ -110,7 +110,7 @@ def profile_file(path: str, options: dict[str, Any] | None = None) -> dict[str, 
     source = RowSource(path, options)
     conn = duckdb_connection(options)
     try:
-        relation = source.duckdb_from()
+        relation = source.duckdb_from(rows=SAMPLE_ROWS)
         kinds: dict[str, set[str]] = {}
         if relation is None:
             relation, kinds = _register_sample(conn, source)

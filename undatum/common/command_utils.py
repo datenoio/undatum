@@ -109,6 +109,7 @@ def apply_iterable_csv_delimiter(
 
 _UTF8_ENCODINGS = ("utf-8", "utf-8-sig", "ascii")
 _UTF8_SAMPLE_BYTES = 1 << 20
+_SAMPLE_CODECS = ("gz", "gzip", "zst", "bz2", "xz", "zip")
 
 
 def duckdb_can_decode(path: str, codec: str | None = None, encoding: str | None = None) -> bool:
@@ -147,7 +148,8 @@ def duckdb_can_decode(path: str, codec: str | None = None, encoding: str | None 
 
 
 def _text_sample(path: str, codec: str | None, size: int = _UTF8_SAMPLE_BYTES) -> bytes | None:
-    """The first ``size`` bytes of a file's text (decompressed for gzip and zstd), or None."""
+    """The first ``size`` bytes of a file's text, decompressed for :data:`_SAMPLE_CODECS`,
+    or None when the file cannot be read."""
     try:
         if codec in ("gz", "gzip"):
             import gzip
@@ -159,6 +161,11 @@ def _text_sample(path: str, codec: str | None, size: int = _UTF8_SAMPLE_BYTES) -
 
             with open(path, "rb") as raw, zstandard.ZstdDecompressor().stream_reader(raw) as fh:
                 return fh.read(size)
+        if codec in ("bz2", "xz", "zip"):
+            from ..utils import open_text_sample
+
+            with open_text_sample(path) as text:
+                return bytes(text.buffer.read(size))
         with open(path, "rb") as fh:
             return fh.read(size)
     except Exception:  # noqa: BLE001 - unreadable files are reported by the reader
@@ -168,8 +175,11 @@ def _text_sample(path: str, codec: str | None, size: int = _UTF8_SAMPLE_BYTES) -
 def python_reader_encoding(path: str, codec: str | None = None) -> str | None:
     """The encoding the Python reader detects for a CSV file without ``--encoding``.
 
-    UTF-8 when its first megabyte decodes, else chardet's guess (iterabledata's rule).
+    UTF-8 when its first megabyte decodes, else chardet's guess (iterabledata's rule). ``None``
+    when the file cannot be read or undatum does not decompress ``codec`` for a sample.
     """
+    if codec not in (None, "raw", *_SAMPLE_CODECS):
+        return None
     import io
 
     from iterable.datatypes.csv import detect_encoding_raw
@@ -434,11 +444,14 @@ def duckdb_read_expr(
     iterableargs: dict | None = None,
     *,
     all_varchar: bool = False,
+    rows: int | None = None,
 ) -> str:
     """Build a DuckDB read expression for CSV, JSON, or Parquet files.
 
     With ``all_varchar``, CSV is read by :func:`duckdb_csv_text_expr`, with the Python reader's
-    records: text, empty fields as empty strings.
+    records: text, empty fields as empty strings. JSON has the types DuckDB finds in the whole
+    file where its sample is not enough (:func:`~undatum.common.json_columns.json_typed_expr`),
+    unless the query reads only the first ``rows`` records (0: it only counts them).
 
     Raises:
         ValueError: For other formats, and for CSV text whose header DuckDB cannot read as
@@ -458,8 +471,12 @@ def duckdb_read_expr(
             raise ValueError(f"DuckDB cannot read the header of {filename} as the Python reader")
         return expr
     if source_type in ("json", "jsonl"):
-        escaped = filename.replace("'", "''")
-        return f"read_json_auto('{escaped}')"
+        from .json_columns import json_typed_expr
+        from .json_layout import json_layout
+
+        if source_type == "json" and json_layout(filename) == "object":
+            raise ValueError(f"DuckDB does not find the records of the JSON object in {filename}")
+        return json_typed_expr(filename, rows)
     if source_type == "parquet":
         escaped = filename.replace("'", "''")
         return f"read_parquet('{escaped}')"

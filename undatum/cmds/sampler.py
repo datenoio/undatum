@@ -5,7 +5,6 @@ import random
 
 from ..common.command_utils import (
     ITERABLE_OPTIONS_KEYS,  # noqa: F401
-    duckdb_read_expr,
     force_iterable_if_table,
     get_iterable_options,
     iter_command_rows,
@@ -18,9 +17,11 @@ from ..common.errors import (
     ValidationError,
     find_similar_files,
 )
+from ..common.json_columns import output_shape
 from ..common.path_utils import validate_file_path
 from ..common.s3_iterable import open_path as open_iterable
 from ..common.writer import emit_records
+from ..io import RowSource, sink_format
 from ..ops import write_query
 from ..utils import get_file_type, get_option, normalize_for_json  # noqa: F401
 
@@ -89,34 +90,35 @@ class Sampler:
 
         if detected_engine == "duckdb":
             try:
-                read_expr = duckdb_read_expr(
-                    fromfile, filetype, get_iterable_options(options), all_varchar=True
-                )
                 duckdb_config = get_duckdb_config_from_options(options)
                 conn = create_duckdb_connection(**duckdb_config)
+                shape = output_shape(sink_format(to_file, get_option(options, "format_out")))
+                read_expr = RowSource(fromfile, options).duckdb_relation(conn, shape=shape)
+                if read_expr is not None:
+                    # Build sampling query
+                    if n:
+                        # Fixed number of samples
+                        limit_value = int(n)
+                        query = f"SELECT * FROM {read_expr} ORDER BY RANDOM() LIMIT {limit_value}"
+                    else:
+                        # Percentage-based sampling
+                        # First count total rows
+                        count_query = f"SELECT COUNT(*) FROM {read_expr}"
+                        total_count = conn.execute(count_query).fetchall()[0][0]
+                        limit_value = max(1, int(total_count * float(percent) / 100))
+                        query = f"SELECT * FROM {read_expr} ORDER BY RANDOM() LIMIT {limit_value}"
 
-                # Build sampling query
-                if n:
-                    # Fixed number of samples
-                    limit_value = int(n)
-                    query = f"SELECT * FROM {read_expr} ORDER BY RANDOM() LIMIT {limit_value}"
-                else:
-                    # Percentage-based sampling
-                    # First count total rows
-                    count_query = f"SELECT COUNT(*) FROM {read_expr}"
-                    total_count = conn.execute(count_query).fetchall()[0][0]
-                    limit_value = max(1, int(total_count * float(percent) / 100))
-                    query = f"SELECT * FROM {read_expr} ORDER BY RANDOM() LIMIT {limit_value}"
-
-                try:
-                    write_query(conn, query, to_file)
-                finally:
-                    conn.close()
-                logger.info("sample: completed using DuckDB")
-                return
+                    try:
+                        write_query(conn, query, to_file)
+                    finally:
+                        conn.close()
+                    logger.info("sample: completed using DuckDB")
+                    return
+                conn.close()
+                logger.info("sample: DuckDB cannot keep every value of %s", fromfile)
             except Exception as e:
                 logger.warning(f"DuckDB sample failed, falling back to iterable: {e}")
-                detected_engine = "iterable"
+            detected_engine = "iterable"
 
         if detected_engine == "iterable":
             # Determine sample size for iterable engine

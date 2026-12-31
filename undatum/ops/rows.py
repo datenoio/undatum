@@ -136,6 +136,9 @@ class Fill(Operation[FillConfig]):
                     neighbour[field] = out[field]
             yield out
 
+    def missing_is_null(self, cfg: FillConfig) -> bool:
+        return cfg.fields is not None  # without fields only those of each record are filled
+
     def to_sql(self, source: str, schema: dict[str, str], cfg: FillConfig) -> str | None:
         if cfg.strategy != "constant" or not isinstance(cfg.value, str):
             return None
@@ -286,6 +289,9 @@ class Head(Operation[HeadConfig]):
     def apply(self, rows: Iterable[Any], cfg: HeadConfig) -> Iterator[Any]:
         yield from itertools.islice(rows, max(cfg.limit, 0))
 
+    def rows_read(self, cfg: HeadConfig) -> int | None:
+        return max(int(cfg.limit), 0)
+
     def to_sql(self, source: str, schema: dict[str, str], cfg: HeadConfig) -> str | None:
         return f"SELECT * FROM {source} LIMIT {max(int(cfg.limit), 0)}"
 
@@ -327,6 +333,9 @@ class Slice(Operation[SliceConfig]):
                     return
             return
         yield from itertools.islice(rows, max(cfg.start, 0), cfg.end)
+
+    def rows_read(self, cfg: SliceConfig) -> int | None:
+        return None if cfg.end is None else max(int(cfg.end), 0)
 
     def to_sql(self, source: str, schema: dict[str, str], cfg: SliceConfig) -> str | None:
         if cfg.indices is not None:
