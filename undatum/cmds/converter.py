@@ -5,6 +5,7 @@ import logging
 import os
 import time
 from collections import defaultdict
+from contextlib import nullcontext
 from dataclasses import dataclass, field
 from typing import Any
 
@@ -107,6 +108,10 @@ def _native_bulk_pair(format_in: str | None, format_out: str | None) -> bool:
     return (has(reader, "read_batches") and has(writer, "write_batch")) or (
         has(reader, "read_arrow_batches") and has(writer, "write_arrow_batch")
     )
+
+
+# Returned by Converter._try_duckdb_convert: use iterabledata, but write JSON without orjson.
+_STDLIB_JSON = object()
 
 
 def _skip_duckdb_convert(options: dict) -> bool:
@@ -630,12 +635,13 @@ class Converter:
         return _native_bulk_pair(in_fmt, out_fmt)
 
     @staticmethod
-    def _with_undatum_io():
+    def _with_undatum_io(stdlib_json: bool = False):
         """Open the files of iterable.convert as the other commands do.
 
         Spreadsheets are read with fastexcel, JSON Lines in ``.json`` files line by line, and
         outputs keep the fields that only later records have (see
-        :mod:`undatum.common.late_fields`).
+        :mod:`undatum.common.late_fields`). With ``stdlib_json``, JSON is written without
+        orjson (see :func:`~undatum.common.writer.stdlib_json_encoder`).
 
         CSV dialect options and writer codec options go to ``convert`` itself
         (``iterableargs``, ``toiterableargs``, ``tocodecargs``; iterabledata 1.1).
@@ -649,18 +655,20 @@ class Converter:
             from ..common.json_layout import json_lines_arguments
             from ..common.late_fields import keep_late_fields
             from ..common.s3_iterable import _open_spreadsheet
+            from ..common.writer import stdlib_json_encoder
 
             original = convert_core.open_iterable
 
             def wrapped(*args, **kwargs):
                 if kwargs.get("mode") == "w":
                     options = kwargs.pop("iterableargs", None) or {}
-                    return keep_late_fields(
-                        lambda path: original(
-                            path, *args[1:], iterableargs=dict(options), **kwargs
-                        ),
-                        args[0],
-                    )
+                    with stdlib_json_encoder() if stdlib_json else nullcontext():
+                        return keep_late_fields(
+                            lambda path: original(
+                                path, *args[1:], iterableargs=dict(options), **kwargs
+                            ),
+                            args[0],
+                        )
                 spreadsheet = _open_spreadsheet(args, kwargs)
                 if spreadsheet is not None:
                     return spreadsheet
@@ -679,12 +687,15 @@ class Converter:
 
         Covers CSV/TSV, JSON, JSON Lines and Parquet in and out (plain, gzip or zstd). The
         records equal the Python engine's: CSV values stay text and empty CSV fields stay
-        empty strings, and JSON is read with types that keep every value. With ``--engine auto``, inputs whose values DuckDB would write as
-        different values (see :func:`duckdb_copy_keeps_values`) use the Python engine.
+        empty strings, and JSON is read with types that keep every value. Inputs whose values
+        DuckDB would write differently use the Python engine: for JSON and JSON Lines output
+        when a record would have other text (see :func:`json_lines_copy_query`), for other
+        formats with ``--engine auto`` (see :func:`duckdb_copy_keeps_values`).
 
         Returns:
             :class:`CopyResult` when DuckDB wrote ``tofile``, ``None`` to use the
-            iterabledata path.
+            iterabledata path, or :data:`_STDLIB_JSON` to use it without orjson: DuckDB reads
+            the input format but the contents or the JSON output need the Python engine.
         """
         import time
 
@@ -694,10 +705,12 @@ class Converter:
         from ..common.engine_selector import validate_engine
         from ..common.json_columns import output_shape
         from ..common.writer import (
+            JSON_LINES_STOP,
             AtomicFileTarget,
             csv_copy_query,
             duckdb_copy_keeps_values,
             duckdb_copy_options,
+            json_lines_copy_query,
             resolve_output_format,
         )
         from ..io import RowSource
@@ -712,32 +725,49 @@ class Converter:
         out_fmt = resolve_output_format(target, get_option(options, "format_out"))
         if out_fmt != resolve_output_format(target):
             return None  # --format-out differs from the extension COPY would write
+        # The contents of the input decide whether DuckDB writes JSON, so a crafted file could
+        # choose the Python engine: keep its records away from orjson.
+        json_out = out_fmt in ("json", "jsonl")
+        fallback = _STDLIB_JSON if json_out else None
         source = RowSource(fromfile, options)
         if not source.duckdb_readable():
-            return None
+            return fallback if source.holds_json_object() else None
         # A conversion streams: one thread keeps memory bounded (about 100-150 MB for millions
         # of rows) and is nearly as fast, since COPY preserves the input order.
         conn = duckdb_connection(options, "row")
         try:
             relation = source.duckdb_relation(conn, shape=output_shape(out_fmt))
             if relation is None:
-                return None
-            described = conn.execute(f"DESCRIBE SELECT * FROM {relation}").fetchall()
-            types = {str(row[0]): str(row[1]).upper() for row in described}
-            if engine == "auto" and not duckdb_copy_keeps_values(
-                types.values(), out_fmt or "", from_json=source.format_id in ("json", "jsonl")
-            ):
+                logger.debug("convert: DuckDB cannot keep every value of the input")
+                return fallback
+            select = f"SELECT * FROM {relation}"
+            from_json = source.format_id in ("json", "jsonl")
+            query = None
+            if json_out:
+                query = json_lines_copy_query(conn, select, from_json=from_json)
+            else:
+                described = conn.execute(f"DESCRIBE {select}").fetchall()
+                types = {str(row[0]): str(row[1]).upper() for row in described}
+                if engine != "auto" or duckdb_copy_keeps_values(
+                    types.values(), out_fmt or "", from_json=from_json
+                ):
+                    # Empty CSV fields are empty strings, which CSV output writes as the
+                    # Python writer
+                    query = csv_copy_query(conn, select, out_fmt, types)
+            if query is None:
                 logger.debug("convert: column types need the Python writer")
-                return None
-            # Empty CSV fields are empty strings, which CSV output writes as the Python writer
-            query = csv_copy_query(conn, f"SELECT * FROM {relation}", out_fmt, types)
+                return fallback
             with AtomicFileTarget(target) as stage:
                 escaped = stage.target.replace("'", "''")
                 copied = conn.execute(f"COPY ({query}) TO '{escaped}' ({copy_options})").fetchall()
                 stage.commit()
         except duckdb.Error as exc:
-            logger.warning("DuckDB convert failed, using the Python engine: %s", exc)
-            return None
+            # Records fetched from DuckDB would not do instead: its JSON values are strings.
+            if JSON_LINES_STOP in str(exc):
+                logger.debug("convert: a value needs the Python writer")
+            else:
+                logger.warning("DuckDB convert failed, using the Python engine: %s", exc)
+            return fallback
         finally:
             conn.close()
         rows = int(copied[0][0]) if copied else 0
@@ -815,9 +845,12 @@ class Converter:
             )
             return None
 
+        stdlib_json = False
         if "://" not in fromfile and not _skip_duckdb_convert(options):
             result = self._try_duckdb_convert(fromfile, tofile, options)
-            if result is not None:
+            if result is _STDLIB_JSON:
+                stdlib_json = True
+            elif result is not None:
                 if options.get("summary", True):
                     logger.info(format_conversion_summary(result))
                 return result
@@ -839,7 +872,13 @@ class Converter:
         ):
             try:
                 result = self._convert_python_parallel(
-                    fromfile, tofile, convert_kwargs, int(threads), options, codecargs=codecargs
+                    fromfile,
+                    tofile,
+                    convert_kwargs,
+                    int(threads),
+                    options,
+                    codecargs=codecargs,
+                    stdlib_json=stdlib_json,
                 )
                 if options.get("summary", True):
                     logger.info(format_conversion_summary(result))
@@ -853,7 +892,7 @@ class Converter:
         from iterable.convert import convert as iterable_convert
 
         try:
-            with self._with_undatum_io():
+            with self._with_undatum_io(stdlib_json):
                 result = iterable_convert(fromfile, tofile, tocodecargs=codecargs, **convert_kwargs)
             _raise_write_errors(result, tofile)
         except (FileNotFoundError, PermissionError, FormatError, ConversionError):
@@ -891,6 +930,7 @@ class Converter:
         threads: int,
         options: dict,
         codecargs: dict | None = None,
+        stdlib_json: bool = False,
     ):
         """Convert via process-pool chunk transforms with ordered writes.
 
@@ -905,6 +945,7 @@ class Converter:
 
         from ..common.late_fields import keep_late_fields
         from ..common.s3_iterable import open_path as open_iterable
+        from ..common.writer import stdlib_json_encoder
 
         start = time.time()
         iterableargs = dict(convert_kwargs.get("iterableargs") or {})
@@ -971,12 +1012,13 @@ class Converter:
                 if out_ext:
                     out_args["format"] = out_ext
 
-            it_out = keep_late_fields(
-                lambda path: open_iterable(
-                    path, mode="w", iterableargs=dict(out_args), codecargs=codecargs
-                ),
-                actual_tofile,
-            )
+            with stdlib_json_encoder() if stdlib_json else nullcontext():
+                it_out = keep_late_fields(
+                    lambda path: open_iterable(
+                        path, mode="w", iterableargs=dict(out_args), codecargs=codecargs
+                    ),
+                    actual_tofile,
+                )
 
             records = wrap_iterable(
                 it_in,
