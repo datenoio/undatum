@@ -53,9 +53,13 @@ undatum convert s3://bucket/input.jsonl s3://bucket/output.parquet
 - `--engine auto|duckdb|python`
 - `--compression` — output codec (for example `snappy`, `gzip`, `brotli`)
 - `--prefix-strip` / `--no-prefix-strip` — XML namespace prefixes
-- `--start-line`, `--scan-limit` — skip leading lines; cap format detection scan
+- `--start-line`, `--scan-limit` — skip leading lines; cap format detection scan (not used for CSV
+  and TSV output, which has a column for every field of the input)
 - `--strict-native` / `--no-native-batch` — require or disable native bulk I/O
-- `--atomic` — write to a temp file and rename on success (local paths only)
+- `--atomic` — local output files are written to a temp file and renamed on success, so a failed
+  conversion leaves no partial file and keeps an older one. Databases (SQLite, DuckDB, ...), to
+  which `convert` adds a table, and directory formats are written in place; `--atomic` replaces
+  them as a whole instead
 - `--threads`, `--batch-size`, `--progress` / `--no-progress` — throughput and feedback (`--threads` is process-pool chunk parallelism for single-file Python-engine convert, and concurrent workers for `--recursive`)
 
 ## Partitioned output
@@ -113,8 +117,8 @@ undatum convert [OPTIONS] INPUT_FILE OUTPUT
 | `-F`, `--format-in` TEXT | Override input file format detection (e.g., 'csv', 'jsonl', 'xml'). |  |
 | `-O`, `--format-out` TEXT | Override output file format (e.g., 'csv', 'jsonl', 'parquet'). |  |
 | `--batch-size` INTEGER | Number of records per conversion batch. | `50000` |
-| `--scan-limit` INTEGER | Records to sample for output schema detection. | `1000` |
-| `--atomic` / `--no-atomic` | Write to a temp file and rename on success (local output only). | `--no-atomic` |
+| `--scan-limit` INTEGER | Records to sample for output schema detection (CSV and TSV need no sample: they get every field). | `1000` |
+| `--atomic` / `--no-atomic` | Also write database and directory outputs (SQLite, DuckDB, Delta, ...) to a temp path and rename on success, replacing what is there. Other local files always are. | `--no-atomic` |
 | `--threads` INTEGER | Worker processes for Python-engine chunk parallelism (single-file convert and bulk --recursive). Omit for sequential processing. DuckDB uses its own threading (see --engine / duckdb thread settings); not nested around DuckDB COPY. |  |
 | `--progress` / `--no-progress` | Show progress bar. | `--progress` |
 | `--low-memory` / `--no-low-memory` | Prefer spill-to-disk / smaller batches for large-file conversion (DuckDB COPY when possible). | `--no-low-memory` |

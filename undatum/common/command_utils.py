@@ -109,6 +109,7 @@ def apply_iterable_csv_delimiter(
 
 _UTF8_ENCODINGS = ("utf-8", "utf-8-sig", "ascii")
 _UTF8_SAMPLE_BYTES = 1 << 20
+_SAMPLE_CODECS = ("gz", "gzip", "zst", "bz2", "xz", "zip")
 
 
 def duckdb_can_decode(path: str, codec: str | None = None, encoding: str | None = None) -> bool:
@@ -147,7 +148,8 @@ def duckdb_can_decode(path: str, codec: str | None = None, encoding: str | None 
 
 
 def _text_sample(path: str, codec: str | None, size: int = _UTF8_SAMPLE_BYTES) -> bytes | None:
-    """The first ``size`` bytes of a file's text (decompressed for gzip and zstd), or None."""
+    """The first ``size`` bytes of a file's text, decompressed for :data:`_SAMPLE_CODECS`,
+    or None when the file cannot be read."""
     try:
         if codec in ("gz", "gzip"):
             import gzip
@@ -159,6 +161,11 @@ def _text_sample(path: str, codec: str | None, size: int = _UTF8_SAMPLE_BYTES) -
 
             with open(path, "rb") as raw, zstandard.ZstdDecompressor().stream_reader(raw) as fh:
                 return fh.read(size)
+        if codec in ("bz2", "xz", "zip"):
+            from ..utils import open_text_sample
+
+            with open_text_sample(path) as text:
+                return bytes(text.buffer.read(size))
         with open(path, "rb") as fh:
             return fh.read(size)
     except Exception:  # noqa: BLE001 - unreadable files are reported by the reader
@@ -168,8 +175,11 @@ def _text_sample(path: str, codec: str | None, size: int = _UTF8_SAMPLE_BYTES) -
 def python_reader_encoding(path: str, codec: str | None = None) -> str | None:
     """The encoding the Python reader detects for a CSV file without ``--encoding``.
 
-    UTF-8 when its first megabyte decodes, else chardet's guess (iterabledata's rule).
+    UTF-8 when its first megabyte decodes, else chardet's guess (iterabledata's rule). ``None``
+    when the file cannot be read or undatum does not decompress ``codec`` for a sample.
     """
+    if codec not in (None, "raw", *_SAMPLE_CODECS):
+        return None
     import io
 
     from iterable.datatypes.csv import detect_encoding_raw

@@ -297,6 +297,9 @@ class Reverse(Operation[ReverseConfig]):
     streaming = Streaming.FULL
     sql_holds_all_rows = True
 
+    def columns(self, names: list[str], cfg: ReverseConfig) -> list[str]:
+        return names
+
     def apply(self, rows: Iterable[Any], cfg: ReverseConfig) -> Iterator[Any]:
         yield from reversed_rows(rows, cfg.chunk_rows)
 
@@ -373,6 +376,9 @@ class Dedup(Operation[DedupConfig]):
 
     name = "dedup"
     sql_holds_all_rows = True
+
+    def columns(self, names: list[str], cfg: DedupConfig) -> list[str]:
+        return names
 
     def apply(self, rows: Iterable[Any], cfg: DedupConfig) -> Iterator[Any]:
         from ..common.disk_dedup import DiskDeduplicator, key_text

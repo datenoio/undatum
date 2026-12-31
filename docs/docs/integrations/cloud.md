@@ -48,6 +48,7 @@ undatum mask s3://bucket/data.csv --fields email --method hash --output az://con
 
 **Notes:**
 - Cloud I/O is streaming-aware; large files do not need to be downloaded manually first.
-- Local-only options such as `--atomic` apply to local output paths only.
+- Local outputs are written to a temp file and renamed on success (`--atomic` extends that to
+  databases and directories); a failed command can leave an incomplete object at a cloud URI.
 - `s3://` reads stream through s3fs when it is installed (`undatum[cloud]`); with only `undatum[s3]` (boto3) the object is downloaded to a temporary file first, which needs local disk space of the object's size. Credentials, profile and region come from the standard AWS configuration (`AWS_PROFILE`, `AWS_REGION`, `~/.aws`).
 - Use `undatum[gcs]` or `undatum[azure]` for a single other cloud, or `undatum[cloud]` for all three.
