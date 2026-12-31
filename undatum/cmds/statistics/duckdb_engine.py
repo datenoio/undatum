@@ -13,13 +13,13 @@ from ...common.command_utils import (
     resolve_csv_delimiter,
 )
 from ...common.duckdb_config import duckdb_connection, one_thread
-from ...common.field_types import column_types, quote
+from ...common.field_types import JSON_FORMATS, column_types, quote
 from ...common.progress import progress
 from ...common.s3_iterable import open_iterable_with_s3
 from ...constants import DEFAULT_DICT_SHARE
 from ...io import RowSource
 from ...utils import VALUE_FIELD, get_option, iter_fields
-from .engine import JSON_FORMATS, stats_type_names
+from .engine import stats_type_names
 
 logger = logging.getLogger(__name__)
 

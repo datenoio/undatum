@@ -56,8 +56,14 @@ schema or a reference data file (see [schema drift](/commands/schema-drift)); `-
 a [rule file](/commands/validate-rules).
 
 The reported `type` and `schema_check.inferred` describe the data actually observed;
-`--schema` supplies the target for type conformance and the schema comparison. Native
-JSON/Parquet values are checked too: a fractional number does not conform to `integer`.
+`--schema` supplies the target for type conformance and the schema comparison.
+
+Types follow the rules of [`schema-drift`](/commands/schema-drift#how-types-are-found) and
+[`stats`](/commands/stats): fields of CSV, XML and other text are typed from their text, and
+typed inputs (Parquet, ORC, Arrow, Avro, BSON, Excel, JSON, MessagePack, SQLite) keep the types
+of their values. The string `"12"` in an ORC file is `string`, not `integer`. Conformance uses
+the types of the values as well: a fractional number does not conform to `integer`, nor a number
+to `string`. Strings are checked by their text, so `"12"` conforms to `integer`.
 
 ## In CI
 
