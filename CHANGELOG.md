@@ -5,7 +5,19 @@ All notable changes to this project will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
-## [Unreleased](https://github.com/datenoio/undatum/compare/v2.1.0...HEAD)
+## [Unreleased](https://github.com/datenoio/undatum/compare/v2.1.1...HEAD)
+
+## [2.1.1](https://github.com/datenoio/undatum/compare/v2.1.0...v2.1.1) - 2027-01-01
+
+Upgrading: this release stops personal data from being written or sent where masking was expected. Commands now fail on field names the data does not have.
+
+- **Check these files** if undatum 2.1.0 or older wrote them; they can hold values that were meant to be masked:
+  - output of `mask` when a field name was misspelled;
+  - output of `mask --flatten-nested` without `--no-keep-nested-parents`;
+  - `doc --pii-mask-samples` reports made without `metacrafter` or without `--pii-detect`.
+- **Also check** output of `dedup` when a key field was misspelled (records can be missing) and results of `validate` when a rule named a misspelled field (records passed without the check).
+- **Requests to remote AI providers** from `ai doc`, `ai suggest`, `--autodoc` and the agent tools could hold real values of columns such as `email` and `phone`. They are masked now. Columns whose names do not show that they are personal are still sent; `ai doc --pii-detect` and `doc --autodoc --pii-detect` mask those that `metacrafter` finds.
+- **Scripts that can fail:** a command or a validation rule that names a field the data does not have stops with exit code 1. The first entry below lists the cases.
 
 ### Fixed
 
