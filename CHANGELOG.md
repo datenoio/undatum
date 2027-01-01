@@ -5,7 +5,20 @@ All notable changes to this project will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
-## [Unreleased](https://github.com/datenoio/undatum/compare/v2.0.1...HEAD)
+## [Unreleased](https://github.com/datenoio/undatum/compare/v2.1.0...HEAD)
+
+## [2.1.0](https://github.com/datenoio/undatum/compare/v2.0.1...v2.1.0) - 2027-01-01
+
+Upgrading: this release corrects results that were wrong without an error, so some commands now print or write something else.
+
+- **Make these files again** if undatum 2.0.0 or 2.0.1 wrote them: output from CSV or TSV files with one column and CRLF line ends (it holds empty records). Also check output that 2.0.1 or older made from JSON and JSON Lines files with more than 20,480 records or with date-like strings (values could be lost or changed), and Parquet and Arrow files that the Python engine wrote from records with different fields (fields could be missing).
+- **Security:** undatum no longer uses orjson. `pip install -U undatum "pyarrow>=26.0.1"` also replaces a pyarrow with a critical vulnerability, and `pip uninstall orjson` removes the package if nothing else needs it. `SECURITY.md` has the details.
+- **Scripts and checks that can see a difference:**
+  - `analyze` and `schema` stop with exit code 1 at a file they cannot read; they printed an empty report with exit code 0.
+  - `stats`, `quality`, `schema-drift` and `diff --schema` report text in ORC, Arrow, Avro, BSON and Excel files as text, also when it looks like a number or a date.
+  - `join` in DuckDB writes the key fields once, and a differing value of a field in both files to `<field>_2`.
+  - A JSON object over several lines on standard input gives the records inside it; `--format-in jsonl` keeps it whole.
+- **Slower where the old result could be wrong** (1M JSON Lines records, 2.0.1 and 2.1.0): `schema` 0.4 s and 1.1 s, `sql` 0.3 s and 0.7 s, `analyze` 0.9 s and 1.4 s. When records lack some of the keys, JSON Lines output comes from the Python engine: `rename` 2.3 s and 4.3 s, `select --where` 1.7 s and 4.1 s, `sort` 2.2 s and 11 s; 2.0.1 wrote the missing keys as null. CSV and Parquet output of such files stays in DuckDB (`sort` 0.5 s). With the same keys in every record these commands are faster than before: `rename` 1.3 s instead of 2.1 s, `select --where` 1.2 s instead of 1.7 s, `sort` 0.5 s instead of 1.9 s.
 
 ### Added
 
