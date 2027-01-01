@@ -8,21 +8,25 @@ from __future__ import annotations
 
 import copy
 import json
+from collections.abc import Callable
 from typing import Any
 
 from iterable.tools import schemas as _iter_schemas
 
 from . import generated
 from ._core import (
+    analyze_dataset,
     count_records,
     deduplicate,
     diff_files,
     frequency,
+    generate_documentation,
     list_fields,
     mask_fields,
     query_sql,
     sample_data,
     sniff_file,
+    suggest_transform,
     tool_error,
 )
 
@@ -264,6 +268,13 @@ UNDATUM_TOOL_HANDLERS: dict[str, Any] = {
     "diff_files": diff_files,
 }
 
+# Foundation tools that ask an AI provider: undatum masks personal data in the prompt.
+AI_TOOL_HANDLERS: dict[str, Callable[..., dict[str, Any]]] = {
+    "analyze_dataset": analyze_dataset,
+    "generate_documentation": generate_documentation,
+    "suggest_transform": suggest_transform,
+}
+
 # One tool per registered operation (see undatum.tools.generated).
 GENERATED_TOOL_DEFINITIONS: list[dict[str, Any]] = generated.tool_definitions()
 GENERATED_TOOL_NAMES = {tool["name"] for tool in GENERATED_TOOL_DEFINITIONS}
@@ -274,6 +285,7 @@ TOOL_DEFINITIONS: list[dict[str, Any]] = (
 )
 TOOL_HANDLERS: dict[str, Any] = {
     **_iter_schemas.TOOL_HANDLERS,
+    **AI_TOOL_HANDLERS,
     **UNDATUM_TOOL_HANDLERS,
     **{name: generated.handler(name) for name in GENERATED_TOOL_NAMES},
 }
@@ -337,6 +349,8 @@ def call_tool(name: str, arguments: dict[str, Any] | str) -> dict[str, Any]:
         arguments = check_tool_arguments(arguments or {})
     except SandboxViolation as exc:
         return tool_error(str(exc), code=exc.code)
+    if name in AI_TOOL_HANDLERS:
+        return AI_TOOL_HANDLERS[name](**arguments)
     if name in UNDATUM_TOOL_HANDLERS:
         return UNDATUM_TOOL_HANDLERS[name](**arguments)
     if name in GENERATED_TOOL_NAMES:

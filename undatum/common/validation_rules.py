@@ -407,6 +407,41 @@ class ValidationRuleSet:
         """Whether a rule remembers values across records (``unique``)."""
         return any(rule.unique for rule in self.rules)
 
+    @property
+    def expected_fields(self) -> list[str]:
+        """Fields that at least one record must have for the rules to check anything.
+
+        Rules that say whether the field is ``required`` are left out: ``true`` reports every
+        record, and ``false`` allows data without the field. So are data contracts, whose
+        properties are optional unless they are required.
+        """
+        if self.contract is not None:
+            return []
+        return [
+            str(rule.field)
+            for rule in self.rules
+            if rule.rule_type == "field" and rule.field and "required" not in rule.rule_def
+        ]
+
+    def check_fields(self, source: Any) -> None:
+        """Stop when a rule checks a field that no record of ``source`` has.
+
+        Such a rule passes for every record, so a misspelled name would look like clean data.
+
+        Args:
+            source: The data as a :class:`~undatum.io.RowSource`.
+
+        Raises:
+            ValidationError: Names the unknown fields.
+        """
+        from ..io import require_fields
+
+        require_fields(
+            source,
+            self.expected_fields,
+            note=" (add 'required: false' to the rule if the data may lack the field)",
+        )
+
     def close(self) -> None:
         """Release the value stores of ``unique`` and ``references`` rules."""
         for rule in self.rules:

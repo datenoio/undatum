@@ -28,13 +28,21 @@ metadata (`doc`, `package create`) also send a short CSV sample of the data, at 
 characters.
 
 Before a sample goes to a **remote** provider, undatum masks values in columns that look like
-personal data (names containing `email`, `phone`, `mobile`, `ssn`, ...): they are sent as `***`.
+personal data (names containing `email`, `phone`, `mobile`, `ssn`, ...), also inside nested
+objects: they are sent as `***`.
 Samples for **local** providers (`ollama`, `lmstudio`) are sent as they are.
+
+`ai doc` sends more: sample rows, the schema with example values and ranges, and the most
+frequent values of each column. `ai suggest` sends the schema with example values and sample
+rows. All of it is masked by the same rule.
+The `statistics` block is computed on your machine and never sent; in JSON output it lists the
+real frequent values, so look at it before you publish the file.
 
 | Setting | Effect |
 |---------|--------|
-| `--no-pii-mask-samples` | Send samples unmasked, also to remote providers |
-| `--pii-mask-samples` | Mask samples, also for local providers |
+| `--no-pii-mask-samples` | Send samples unmasked, also to remote providers (not in `ai doc` and `ai suggest`, which always mask for them) |
+| `--pii-mask-samples` | Mask samples, also for local providers; `doc` and `ai doc` also mask the fields `metacrafter` finds and stop when it is not installed |
+| `--pii-detect` with `doc` or `ai doc` | For remote providers, also mask the fields `metacrafter` finds, whatever their names |
 | `UNDATUM_AI_PII_MASK_SAMPLES=false` / `true` | The same, from the environment |
 | `pii_mask_samples: false` under `ai:` in `undatum.yaml` | The same, from the config file |
 

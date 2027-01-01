@@ -19,8 +19,8 @@ from undatum.common.errors import UndatumError
 METHODS = {
     "head": lambda ds: ds.head(100),
     "count": lambda ds: ds.count(),
-    "uniq": lambda ds: ds.uniq(["name", "city name"]),
-    "frequency": lambda ds: ds.frequency("name"),
+    "uniq": lambda ds: ds.uniq(["note", "city name"]),
+    "frequency": lambda ds: ds.frequency("note"),
     "schema": lambda ds: ds.schema(),
 }
 
@@ -98,7 +98,7 @@ def test_csv_headers_duckdb_reads_otherwise_use_python(tmp_path, text):
     path = tmp_path / "messy.csv"
     path.write_text(text, encoding="utf8")
     for method in ("head", "schema"):
-        results = _both(path, METHODS[method], [("rename", _rename({"zz": "yy"}))])
+        results = _both(path, METHODS[method], [("rename", _rename_nothing())])
         assert results["auto"] == results["python"]
 
 
@@ -106,15 +106,16 @@ def test_csv_long_rows_keep_the_header(tmp_path):
     # DuckDB's sniffer took the long row for the header; values beyond the header are dropped.
     path = tmp_path / "long.csv"
     path.write_text("a,b\n1,2\n3,4,5\n6,7\n", encoding="utf8")
-    ds = Dataset.read(str(path)).rename({"zz": "yy"})
+    ds = Dataset.read(str(path)).rename(pattern="^zz$", replacement="yy")
     assert ds.head(10) == [{"a": "1", "b": "2"}, {"a": "3", "b": "4"}, {"a": "6", "b": "7"}]
     assert ds.count() == 3
 
 
-def _rename(mapping):
+def _rename_nothing():
+    """A step that keeps every record as it is, in both engines."""
     from undatum.ops import RenameConfig
 
-    return RenameConfig(mapping=mapping)
+    return RenameConfig(pattern="^zz$", replacement="yy")
 
 
 TYPED = {

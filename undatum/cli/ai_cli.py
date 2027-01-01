@@ -14,6 +14,7 @@ overridden per-invocation with CLI options.
 
 import json
 import logging
+from contextlib import ExitStack
 from typing import Annotated
 
 import typer
@@ -122,13 +123,15 @@ def doc(
     ] = None,
     language: Annotated[str, typer.Option(help="Language for generated content.")] = "English",
     pii_detect: Annotated[
-        bool, typer.Option(help="Detect PII fields (requires metacrafter).")
+        bool,
+        typer.Option(help="Find more fields to mask in the prompt (requires metacrafter)."),
     ] = False,
     pii_mask_samples: Annotated[
         bool,
         typer.Option(
             "--pii-mask-samples",
-            help="Mask detected PII in sample rows sent to the LLM.",
+            help="Mask personal data in the prompt for local providers too, and use metacrafter "
+            "to find more of it.",
         ),
     ] = False,
     semantic_types: Annotated[
@@ -249,8 +252,12 @@ def doc(
         prepare_doc_source,
         restore_source_filename,
     )
+    from ..ai.redaction import prompt_masking
 
     resolved = _resolve_ai(provider, model, api_key, base_url)
+    masking = prompt_masking(
+        filename, resolved["provider"], detect=pii_detect, asked=pii_mask_samples
+    )
     block_list = (
         [b.strip() for b in blocks.split(",") if b.strip()] if blocks else list(DEFAULT_DOC_BLOCKS)
     )
@@ -280,7 +287,9 @@ def doc(
         llm_overrides["job_id"] = job_id
 
     doc_path, cleanup, field_hints, field_names = prepare_doc_source(filename)
-    try:
+    with ExitStack() as stack:
+        stack.callback(cleanup)
+        stack.enter_context(masking)
         if block_list and "schema" in block_list:
             result = ai_doc.generate_blocks(
                 doc_path,
@@ -333,8 +342,6 @@ def doc(
                 generate_kwargs["sample_size"] = sample_size
             generate_kwargs.update(llm_overrides)
             result = ai_doc.generate(doc_path, **generate_kwargs)
-    finally:
-        cleanup()
 
     if isinstance(result, (dict, list)):
         text = json.dumps(result, indent=2, default=str)
@@ -657,6 +664,8 @@ def suggest(
 
     from iterable.ai import suggest as ai_suggest
 
+    from ..ai.redaction import prompt_masking
+
     resolved = _resolve_ai(provider, model, api_key, base_url)
     iterableargs = _source_iterableargs(table, start_page, trust, on_error, error_log, quotechar)
     suggest_source = filename
@@ -667,15 +676,16 @@ def suggest(
         opened = open_path(filename, mode="r", iterableargs=iterableargs)
         suggest_source = opened
     try:
-        result = ai_suggest.suggest_transform(
-            suggest_source,
-            goal,
-            provider=resolved["provider"],
-            model=resolved["model"],
-            api_key=resolved["api_key"],
-            base_url=resolved["base_url"],
-            **({"sample_size": sample_size} if sample_size is not None else {}),
-        )
+        with prompt_masking(filename, resolved["provider"]):
+            result = ai_suggest.suggest_transform(
+                suggest_source,
+                goal,
+                provider=resolved["provider"],
+                model=resolved["model"],
+                api_key=resolved["api_key"],
+                base_url=resolved["base_url"],
+                **({"sample_size": sample_size} if sample_size is not None else {}),
+            )
     finally:
         if opened is not None and hasattr(opened, "close"):
             opened.close()

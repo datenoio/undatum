@@ -8,6 +8,7 @@ All requests go through iterabledata's ``iterable.ai`` providers, the same stack
 
 from __future__ import annotations
 
+from collections.abc import Sequence
 from typing import Any
 
 from .base import AIAPIError, AIConfigurationError, AIServiceError
@@ -31,7 +32,8 @@ def get_ai_service(provider: str | None = None, config: dict[str, Any] | None = 
             ``openrouter``, ``ollama``, ``lmstudio``, ``perplexity``,
             ``openai-compatible``); taken from the configuration when ``None``.
         config: Overrides (``model``, ``base_url``, ``api_key``, ``timeout``,
-            ``pii_mask_samples``) on top of environment and config-file settings.
+            ``pii_mask_samples``, ``pii_fields``) on top of environment and config-file
+            settings.
 
     Returns:
         The service; the provider client is created and checked immediately.
@@ -58,6 +60,7 @@ def get_ai_service(provider: str | None = None, config: dict[str, Any] | None = 
         base_url=provider_config.get("base_url"),
         timeout=int(provider_config.get("timeout") or 30),
         mask_samples=_as_bool(full_config.get("pii_mask_samples")),
+        pii_fields=full_config.get("pii_fields") or (),
     )
     service.client()
     return service
@@ -73,19 +76,19 @@ def get_fields_info(
 
 
 def get_description(
-    data: str, language: str = "English", ai_service: AIService | None = None
+    data: str | Sequence[Any], language: str = "English", ai_service: AIService | None = None
 ) -> str:
-    """A short dataset description from a CSV sample."""
+    """A short dataset description from sample records or CSV text."""
     return (ai_service or get_ai_service()).get_description(data, language)
 
 
 def get_structured_metadata(
-    data: str,
+    data: str | Sequence[Any],
     fields: list[str] | str,
     language: str = "English",
     ai_service: AIService | None = None,
 ) -> dict[str, Any]:
-    """Structured metadata (title, keywords, coverage, theme, ...) from a CSV sample."""
+    """Structured metadata (title, keywords, theme, ...) from sample records or CSV text."""
     names = [f.strip() for f in fields.split(",")] if isinstance(fields, str) else list(fields)
     return (ai_service or get_ai_service()).get_structured_metadata(data, names, language)
 

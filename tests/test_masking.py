@@ -6,6 +6,7 @@ from undatum.common.masking import (
     hash_value,
     mask_value,
     randomize_string,
+    record_masker,
     redact,
 )
 
@@ -150,3 +151,82 @@ class TestMaskValue:
         # Should raise ValueError
         with pytest.raises(ValueError, match="Unknown masking method"):
             mask_value("sensitive", method="invalid")
+
+
+def _flat(record, **kwargs):
+    from iterable.helpers.nested import project_row_nested
+
+    return project_row_nested(record, **kwargs)
+
+
+class TestRecordMasker:
+    """A flattened record holds a nested value more than once."""
+
+    RECORD = {
+        "id": 1,
+        "addr": {"city": "Berlin", "geo": {"lat": 5, "lng": 6}},
+        "items": [{"sku": "a1", "tag": {"c": "x9"}}, {"sku": "a2"}],
+        "a.b": {"c.d": "deep"},
+    }
+
+    @pytest.mark.parametrize(
+        ("field", "values", "kept"),
+        [
+            ("addr.city", ["Berlin"], ["'lat': 5", "a1"]),
+            ("addr.geo.lat", ["'lat': 5", "'addr.geo.lat': 5"], ["Berlin", "'lng': 6"]),
+            ("addr.geo", ["lat'", "lng'"], ["Berlin"]),
+            ("addr", ["Berlin", ": 5", ": 6"], ["a1", "deep"]),
+            ("items.sku", ["a1", "a2"], ["x9", "Berlin"]),
+            ("items.tag.c", ["x9"], ["a1"]),
+            ("items", ["a1", "a2", "x9"], ["Berlin"]),
+            ("a.b.c.d", ["deep"], ["Berlin"]),
+        ],
+    )
+    def test_all_copies_are_masked(self, field, values, kept):
+        """No copy stays readable, and nothing else changes."""
+        masked = record_masker([field], "redact")(_flat(self.RECORD))
+        text = str({k: v for k, v in masked.items() if v != "***"})
+        assert masked[field] == "***"
+        assert not [value for value in values if value in text]
+        assert not [value for value in kept if value not in text]
+
+    def test_input_is_not_changed(self):
+        """The record and its objects stay as they were."""
+        record = _flat(self.RECORD)
+        before = repr(record)
+        record_masker(["addr.city", "items.sku", "addr"], "redact")(record)
+        assert repr(record) == before
+
+    @pytest.mark.parametrize("method", ["hash", "randomize"])
+    def test_copies_get_the_same_mask(self, method):
+        """A random mask is the same in every copy too."""
+        masked = record_masker(["addr.city", "addr.geo.lat"], method)(_flat(self.RECORD))
+        assert masked["addr"]["city"] == masked["addr.city"] != "Berlin"
+        assert masked["addr"]["geo"]["lat"] == masked["addr.geo.lat"] == masked["addr.geo"]["lat"]
+
+    @pytest.mark.parametrize("fields", [["addr", "addr.city"], ["addr.city", "addr", "addr.city"]])
+    def test_object_and_its_field(self, fields):
+        """The hash is that of the original value, in any order of the names."""
+        masked = record_masker(fields, "hash")(_flat(self.RECORD))
+        assert masked["addr.city"] == hash_value("Berlin")
+        assert masked["addr"] == hash_value(self.RECORD["addr"])
+
+    def test_list_that_is_not_flattened(self):
+        """A list that starts with a scalar stays a list; its objects are masked."""
+        masked = record_masker(["items.sku"], "redact")({"items": [1, {"sku": "a3"}], "n": None})
+        assert masked == {"items": [1, {"sku": "***"}], "n": None}
+
+    def test_flat_names_with_dots(self):
+        """Masking a plain column does not touch others that start with its name."""
+        record = {"a": "x", "a.b": "y", "ab": "z"}
+        assert record_masker(["a"], "redact")(record) == {"a": "***", "a.b": "y", "ab": "z"}
+        assert record_masker(["a.b"], "redact")(record) == {"a": "x", "a.b": "***", "ab": "z"}
+
+    def test_operation(self):
+        """The SDK and the agent tools mask the same way."""
+        from undatum.ops.query import Mask, MaskConfig
+
+        rows = [_flat(self.RECORD), "not a record"]
+        masked = list(Mask().apply(rows, MaskConfig(fields=("addr.city",))))
+        assert masked[0]["addr"]["city"] == masked[0]["addr.city"] == "***"
+        assert masked[1] == "not a record"

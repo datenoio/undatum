@@ -11,6 +11,7 @@ from ..common.command_utils import (  # noqa: F401
     iter_command_rows,
 )
 from ..common.s3_iterable import open_path as open_iterable
+from ..io import open_source, require_fields
 from ..utils import get_option
 
 logger = logging.getLogger(__name__)
@@ -33,6 +34,7 @@ class TableFormatter:
 
         if fields:
             field_list = [f.strip() for f in fields.split(",")]
+            require_fields(open_source(fromfile, options), field_list, paths=False)
         else:
             field_list = None
 

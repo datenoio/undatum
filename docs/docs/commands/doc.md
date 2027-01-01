@@ -27,13 +27,15 @@ undatum doc data.csv --autodoc --ai-provider openai --ai-model gpt-4o-mini
 **Extended metadata and PII options:**
 - `--semantic-types`: annotate fields with semantic types (requires `metacrafter` CLI)
 - `--pii-detect`: detect PII fields and include a PII summary (requires `metacrafter` CLI)
-- `--pii-mask-samples`: redact detected PII values in samples (use with `--pii-detect`); with `--autodoc`, samples sent to remote AI providers are masked by default and `--no-pii-mask-samples` turns that off
+- `--pii-mask-samples`: redact detected PII values in samples (requires `metacrafter` CLI). If `metacrafter` is not installed (exit code 2) or cannot scan the file (exit code 1), `doc` stops and writes nothing; `--sample-size 0` leaves the samples out instead (not with `--autodoc`, which sends samples of its own). With `--autodoc`, samples sent to remote AI providers are masked by default and `--no-pii-mask-samples` turns that off; the fields `metacrafter` finds are masked in them too
 
 ```bash
 # Semantic typing and PII summary
 undatum doc data.csv --semantic-types --pii-detect --format-out json
+```
 
-# Mask PII values in samples
+```bash norun
+# Mask PII values in samples (stops without metacrafter)
 undatum doc data.csv --pii-detect --pii-mask-samples --format-out json
 ```
 
@@ -81,7 +83,7 @@ undatum doc [OPTIONS] INPUT_FILE
 | `--ai-base-url` TEXT | Base URL for AI API (optional, uses provider-specific defaults if not specified). |  |
 | `--semantic-types` / `--no-semantic-types` | Enable semantic type annotations using Metacrafter. | `--no-semantic-types` |
 | `--pii-detect` / `--no-pii-detect` | Enable PII detection using Metacrafter. | `--no-pii-detect` |
-| `--pii-mask-samples` / `--no-pii-mask-samples` | Redact detected PII in sample records (with --pii-detect) and mask likely PII in rows sent to the AI provider (--autodoc masks for remote providers by default). |  |
+| `--pii-mask-samples` / `--no-pii-mask-samples` | Redact detected PII in sample records (needs metacrafter, stops without it) and mask likely PII in rows sent to the AI provider (--autodoc masks for remote providers by default). |  |
 | `--flatten-nested` | Unfold nested dict / array-of-dict fields into dotted paths (e.g. city.lat). |  |
 | `--max-nested-depth` INTEGER | With --flatten-nested, maximum nest depth to unfold (engine default 5). |  |
 | `--keep-nested-parents` / `--no-keep-nested-parents` | With --flatten-nested, keep parent dict/array fields alongside dotted children. | `--keep-nested-parents` |

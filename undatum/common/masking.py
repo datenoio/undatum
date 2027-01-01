@@ -3,6 +3,7 @@
 import hashlib
 import random
 import re
+from collections.abc import Callable, Iterable, Mapping
 from typing import Any
 
 
@@ -204,6 +205,92 @@ def mask_value(
         return randomize_string(value)
     else:
         raise ValueError(f"Unknown masking method: {method}")
+
+
+def record_masker(
+    fields: Iterable[str], method: str, salt: str | None = None
+) -> Callable[[dict[str, Any]], dict[str, Any]]:
+    """Return a function that masks ``fields`` in one record.
+
+    A flattened record (``--flatten-nested``) holds a nested value more than once: under
+    its dotted name and inside every object it came from. All copies are masked, in both
+    directions: masking ``addr.city`` also masks ``city`` inside ``addr``, and masking
+    ``addr`` also masks ``addr.city``.
+
+    Args:
+        fields: Names of the fields to mask.
+        method: Masking method ('redact', 'hash', 'randomize').
+        salt: Optional salt for hashing.
+
+    Returns:
+        A function that takes a record and returns a masked copy; the record and the
+        objects inside it are not changed.
+    """
+    names = list(dict.fromkeys(fields))
+    # An object goes before the fields inside it, so no value is masked twice.
+    nested = sorted((name for name in names if "." in name), key=len)
+
+    def mask_record(record: dict[str, Any]) -> dict[str, Any]:
+        masked = dict(record)
+        # Copies of one value get one mask, also when the mask is random.
+        done: dict[tuple[str, int], Any] = {}
+
+        def mask(value: Any, name: str) -> Any:
+            key = (name, id(value))
+            if key not in done:
+                done[key] = mask_value(value, method, field_name=name, salt=salt)
+            return done[key]
+
+        for name in nested:
+            for key in record:
+                if name.startswith(f"{key}."):
+                    rest = name[len(str(key)) + 1 :]
+                    masked[key] = _mask_inside(masked[key], rest, name, mask)
+        for name in names:
+            if name not in record:
+                continue
+            value = record[name]
+            if nested:
+                masked[name] = mask(value, name)
+            else:
+                masked[name] = mask_value(value, method, field_name=name, salt=salt)
+            if isinstance(value, dict | list):
+                for key, inner in record.items():
+                    if str(key).startswith(f"{name}."):
+                        masked[key] = mask(inner, str(key))
+        return masked
+
+    return mask_record
+
+
+def _mask_inside(value: Any, path: str, name: str, mask: Callable[[Any, str], Any]) -> Any:
+    """Return ``value`` with the field at the dotted ``path`` masked, in copies.
+
+    Args:
+        value: An object, a list of objects, or anything else (returned as it is).
+        path: Path of the field below ``value``; a key may contain dots itself.
+        name: Full name of the field.
+        mask: Gives the masked value for a value and a field name.
+
+    Returns:
+        ``value`` itself when it has no such field, a changed copy otherwise.
+    """
+    if isinstance(value, list):
+        items = [_mask_inside(item, path, name, mask) for item in value]
+        return (
+            items if any(new is not old for new, old in zip(items, value, strict=True)) else value
+        )
+    if not isinstance(value, Mapping):
+        return value
+    changed: dict[Any, Any] = {}
+    for key, item in value.items():
+        if str(key) == path:
+            changed[key] = mask(item, name)
+        elif path.startswith(f"{key}."):
+            new = _mask_inside(item, path[len(str(key)) + 1 :], name, mask)
+            if new is not item:
+                changed[key] = new
+    return {**value, **changed} if changed else value
 
 
 def is_email(value: str) -> bool:

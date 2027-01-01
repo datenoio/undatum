@@ -135,6 +135,12 @@ ds = ds.limit(100).slice(10, 20)
 ds = ds.fixlengths().transpose()
 ```
 
+A step that names a field the source does not have raises `ValidationError` when the plan runs,
+before any record is returned or written. Steps after `join`, `concat` or a rename by pattern are
+not checked, and neither are records from a generator, which can be read only once: pass a list to
+`from_records()` to have them checked. [Field names](/commands/shared-options#field-names) says
+what counts as a field.
+
 ### Query and quality methods
 
 ```python

@@ -24,6 +24,7 @@ from ..common.parallel_workers import validate_rules_chunk
 from ..common.path_utils import validate_file_path
 from ..common.progress import wrap_iterable
 from ..common.validation_rules import parse_validation_rules
+from ..io import open_source, require_fields
 from ..utils import field_values, get_file_type, get_option, normalize_for_json
 from ..validate import VALIDATION_RULEMAP
 
@@ -74,6 +75,7 @@ class Validator:
         (:func:`~undatum.validate.sql.sql_violations`); otherwise record by record in Python.
         """
         rule_set = parse_validation_rules(rules_file)
+        rule_set.check_fields(open_source(fromfile, options))
 
         from ..common.engine_selector import validate_engine
 
@@ -169,6 +171,7 @@ class Validator:
                 suggestions=close or sorted(VALIDATION_RULEMAP),
             )
         val_func = VALIDATION_RULEMAP[rule]
+        require_fields(open_source(fromfile, options), [field])
         mode = options.get("mode") or "stats"
         if mode not in LEGACY_MODES:
             raise ValidationError(

@@ -11,7 +11,7 @@ Selects and reorders columns from files. Supports filtering, nested dot-notation
 ```bash
 undatum select --fields name,email,status data.jsonl
 undatum select --fields name,email --filter '`status` == "active"' data.jsonl
-undatum select --fields user.name,user.email --engine duckdb data.jsonl
+undatum select --fields user.name,user.email --engine duckdb nested.jsonl
 undatum select --fields name,email --engine duckdb --output subset.csv data.jsonl
 undatum select --fields name --table Sheet2 workbook.xlsx
 undatum select --fields name,capital_city.lat --flatten-nested nested.jsonl

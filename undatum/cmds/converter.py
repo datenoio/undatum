@@ -37,6 +37,7 @@ from ..common.parallel import parallel_process_chunks
 from ..common.parallel_workers import transform_convert_chunk
 from ..common.path_utils import validate_file_path
 from ..common.progress import is_tty, wrap_iterable
+from ..io import open_source, require_fields
 from ..utils import get_file_type, get_option
 
 logger = logging.getLogger(__name__)
@@ -714,6 +715,9 @@ class Converter:
 
         def staged(convert):
             def run(fromfile, tofile, *, atomic=False, **kwargs):
+                columns = (kwargs.get("selection") or {}).get("columns")
+                if columns:
+                    require_fields(open_source(str(fromfile), options), columns)
                 with _staged_output(tofile, options, atomic=atomic) as stage.path:
                     result = convert(fromfile, tofile, **kwargs)
                     _raise_write_errors(result, tofile)

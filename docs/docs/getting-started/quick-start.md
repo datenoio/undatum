@@ -81,7 +81,7 @@ available as the view `data`; multiple inputs are named after their file stems.
 undatum sql "SELECT city, COUNT(*) AS n FROM data GROUP BY 1" events.jsonl
 # or use frequency / select for simpler extractions:
 undatum frequency events.jsonl --fields city
-undatum select --fields id,city,ts --filter '`city` == "Berlin"' events.jsonl
+undatum select --fields id,city,created_at --filter '`city` == "Berlin"' events.jsonl
 ```
 
 ## Dump a database table to Parquet

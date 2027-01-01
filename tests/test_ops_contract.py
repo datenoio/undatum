@@ -46,7 +46,6 @@ CASES = [
     ("rename", RenameConfig(pattern=r"\s+", replacement="_")),
     ("fill", FillConfig(fields=("name", "note"), value="N/A")),
     ("fill", FillConfig(value="-")),
-    ("fill", FillConfig(fields=("missing",), value="z")),
     ("replace", ReplaceConfig(field="note", pattern="foo", replacement="X")),
     ("replace", ReplaceConfig(field="note", pattern="foo", replacement="X", global_replace=True)),
     ("replace", ReplaceConfig(field="note", pattern="x.y*", replacement="\\")),
@@ -314,7 +313,7 @@ JSON_INPUTS = {
     "empty_containers": [{"a": {}, "b": []}, {"a": {}, "b": []}],
 }
 JSON_OPERATIONS = {
-    "rename": ("rename", RenameConfig(mapping={"zz": "z"})),
+    "rename": ("rename", RenameConfig(pattern="^zz$", replacement="z")),
     "head": ("head", HeadConfig(limit=LATE + 100)),
     "slice": ("slice", SliceConfig(start=1)),
     "where": ("where", WhereConfig(where="1 = 1")),

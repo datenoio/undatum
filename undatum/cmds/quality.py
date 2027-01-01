@@ -327,6 +327,7 @@ def _violations(
     from ..io import RowSource
 
     rule_set = parse_validation_rules(rules)
+    rule_set.check_fields(RowSource(path, options))
     severities = {"error": 0, "warning": 0, "info": 0}
     by_rule: dict[str, int] = {}
     sample: list[dict[str, Any]] = []
