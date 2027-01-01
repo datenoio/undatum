@@ -17,7 +17,15 @@ from .rows import (
     SearchConfig,
     SliceConfig,
 )
-from .runner import compose_sql, get_operation, run, run_steps, write_query, write_rows
+from .runner import (
+    check_fields,
+    compose_sql,
+    get_operation,
+    run,
+    run_steps,
+    write_query,
+    write_rows,
+)
 from .structure import (
     CatConfig,
     DedupConfig,
@@ -55,6 +63,7 @@ __all__ = [
     "TailConfig",
     "TransposeConfig",
     "WhereConfig",
+    "check_fields",
     "compose_sql",
     "get_operation",
     "register",

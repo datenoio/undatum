@@ -63,6 +63,10 @@ class Sort(Operation[SortConfig]):
     """Stable sort; above ``memory_rows`` records it becomes an external merge sort."""
 
     name = "sort"
+
+    def fields_used(self, cfg: SortConfig) -> tuple[str, ...]:
+        return (*cfg.by, *cfg.numeric)
+
     streaming = Streaming.FULL
 
     def apply(self, rows: Iterable[Any], cfg: SortConfig) -> Iterator[Any]:
@@ -116,6 +120,9 @@ class Select(Operation[SelectConfig]):
     """Projection and filtering."""
 
     name = "select"
+
+    def fields_used(self, cfg: SelectConfig) -> tuple[str, ...]:
+        return cfg.fields
 
     def apply(self, rows: Iterable[Any], cfg: SelectConfig) -> Iterator[Any]:
         from ..common.filter import match_filter
@@ -218,19 +225,17 @@ class Mask(Operation[MaskConfig]):
     """Anonymise fields."""
 
     name = "mask"
+    follows_paths = False
+
+    def fields_used(self, cfg: MaskConfig) -> tuple[str, ...]:
+        return cfg.fields
 
     def apply(self, rows: Iterable[Any], cfg: MaskConfig) -> Iterator[Any]:
-        from ..common.masking import mask_value
+        from ..common.masking import record_masker
 
+        mask_record = record_masker(cfg.fields, cfg.method, cfg.salt)
         for row in rows:
-            if isinstance(row, dict):
-                row = dict(row)
-                for field in cfg.fields:
-                    if field in row:
-                        row[field] = mask_value(
-                            row[field], cfg.method, field_name=field, salt=cfg.salt
-                        )
-            yield row
+            yield mask_record(row) if isinstance(row, dict) else row
 
 
 # ------------------------------------------------------------------------------ join
@@ -276,6 +281,15 @@ class Join(Operation[JoinConfig]):
     """Hash join; the right input is indexed in memory."""
 
     name = "join"
+
+    def fields_used(self, cfg: JoinConfig) -> tuple[str, ...]:
+        return cfg.on
+
+    def fields_added(self, cfg: JoinConfig) -> None:
+        return None
+
+    def other_inputs(self, cfg: JoinConfig) -> tuple[Iterable[Any], ...]:
+        return (cfg.right,)
 
     def apply(self, rows: Iterable[Any], cfg: JoinConfig) -> Iterator[Any]:
         index: dict[Any, list[dict[str, Any]]] = {}

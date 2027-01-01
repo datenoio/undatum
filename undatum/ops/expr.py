@@ -353,6 +353,9 @@ class Where(Operation[WhereConfig]):
     name = "where"
     streaming = Streaming.ROW
 
+    def fields_added(self, cfg: WhereConfig) -> tuple[str, ...]:
+        return tuple(parse_add(spec)[0] for spec in cfg.add)
+
     def columns(self, names: list[str], cfg: WhereConfig) -> list[str]:
         return list(dict.fromkeys([*names, *(parse_add(spec)[0] for spec in cfg.add)]))
 

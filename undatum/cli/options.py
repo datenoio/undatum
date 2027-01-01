@@ -84,8 +84,9 @@ DocMaskSamplesOpt = Annotated[
     typer.Option(
         "--pii-mask-samples/--no-pii-mask-samples",
         help=(
-            "Redact detected PII in sample records (with --pii-detect) and mask likely PII in "
-            "rows sent to the AI provider (--autodoc masks for remote providers by default)."
+            "Redact detected PII in sample records (needs metacrafter, stops without it) and mask "
+            "likely PII in rows sent to the AI provider (--autodoc masks for remote providers by "
+            "default)."
         ),
         show_default=False,
     ),

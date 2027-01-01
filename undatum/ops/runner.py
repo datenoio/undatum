@@ -4,13 +4,14 @@ from __future__ import annotations
 
 import itertools
 import logging
-from collections.abc import Iterator, Sequence
+from collections.abc import Iterable, Iterator, Sequence
 from typing import Any
 
 from ..common.engine_selector import validate_engine
 from ..common.json_columns import Shape, output_shape
 from ..common.late_fields import Columns
-from ..io import RowSource, open_sink, sink_format
+from ..io import RowSource, open_sink, require_fields, sink_format
+from ..io.fields import unknown_fields_error
 from .base import REGISTRY, Operation
 
 logger = logging.getLogger(__name__)
@@ -28,6 +29,59 @@ def get_operation(name: str) -> Operation[Any]:
         raise KeyError(
             f"Unknown operation '{name}'. Known: {', '.join(sorted(REGISTRY))}"
         ) from None
+
+
+def check_fields(
+    steps: Sequence[tuple[Operation[Any], Any]],
+    source: Any,
+    then: Iterable[str] = (),
+    *,
+    paths: bool = False,
+) -> None:
+    """Stop when a step names a field that its input does not have.
+
+    Fields that earlier steps add are known; the steps after one whose fields only the records
+    tell (``join``, ``cat``, a rename by pattern) are not checked. Iterators are not looked at:
+    their records can be read only once.
+
+    Args:
+        steps: Operations with their configurations, in order.
+        source: Input of the first step.
+        then: Fields that are used after the steps.
+        paths: Whether ``then`` may have dotted paths into nested values.
+
+    Raises:
+        ValidationError: Names the unknown fields.
+    """
+    if not _rereadable(source):
+        return
+    added: set[str] = set()
+    removed: set[str] = set()
+
+    def require(used: Iterable[str], paths: bool) -> None:
+        used = list(used)
+        gone = [field for field in used if field in removed]
+        if gone:
+            raise unknown_fields_error(gone, sorted(added), " after an earlier step renamed it")
+        fields = [field for field in used if not {field, field.split(".", 1)[0]} & added]
+        require_fields(source, fields, paths=paths)
+
+    for op, cfg in steps:
+        used = op.fields_used(cfg)
+        require(used, op.follows_paths)
+        for other in op.other_inputs(cfg):
+            if _rereadable(other):
+                require_fields(other, used, paths=op.follows_paths)
+        new = op.fields_added(cfg)
+        if new is None:
+            return
+        removed = (removed | {*op.fields_removed(cfg)}) - {*new}
+        added = (added - removed) | {*new}
+    require(then, paths)
+
+
+def _rereadable(source: Any) -> bool:
+    return isinstance(source, (list, tuple)) or getattr(source, "rereadable", False)
 
 
 def run(
@@ -90,9 +144,13 @@ def run_steps(
 
     Returns:
         Number of records written (``-1`` when DuckDB wrote a file and did not report it).
+
+    Raises:
+        ValidationError: A step names a field the input does not have (:func:`check_fields`).
     """
     resolved = [(get_operation(op) if isinstance(op, str) else op, cfg) for op, cfg in steps]
     engine = validate_engine(engine)
+    check_fields(resolved, source)
     if engine != "python":
         written = _run_sql(resolved, source, output, format_out, required=engine == "duckdb")
         if written is not None:

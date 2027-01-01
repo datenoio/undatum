@@ -8,7 +8,6 @@ for key tracking), but further optimizations may be possible for very large data
 """
 
 import csv
-import io
 import json
 import logging
 import os
@@ -255,14 +254,10 @@ def _field_from_column(column: list, include_stats: bool = True) -> FieldSchema:
     return field
 
 
-def _duckdb_sample_as_csv(conn, query_str: str, limit: int = MAX_SAMPLE_SIZE) -> str:
-    """Run a DuckDB query and return sample rows as CSV text with column headers."""
+def _duckdb_sample(conn, query_str: str, limit: int = MAX_SAMPLE_SIZE) -> list:
+    """Run a DuckDB query and return the column names and the sample rows."""
     result = conn.execute(query_str)
-    f = io.StringIO()
-    writer = csv.writer(f, lineterminator="\n")
-    writer.writerow([column[0] for column in result.description])
-    writer.writerows(result.fetchmany(limit))
-    return f.getvalue()
+    return [[column[0] for column in result.description], *result.fetchmany(limit)]
 
 
 def _objects_are_dict_records(objects: list) -> bool:
@@ -309,15 +304,9 @@ def table_from_objects(
         return table
 
     if autodoc:
-        sample = objects[:MAX_SAMPLE_SIZE]
-        f = io.StringIO()
-        if _objects_are_dict_records(sample):
-            for row in sample:
-                f.write(json.dumps(row, ensure_ascii=False) + "\n")
-        else:
-            writer = csv.writer(f)
-            writer.writerows(sample)
-        table.description = get_description(f.getvalue(), language=lang, ai_service=ai_service)
+        table.description = get_description(
+            objects[:MAX_SAMPLE_SIZE], language=lang, ai_service=ai_service
+        )
 
     if use_pandas or _objects_are_dict_records(objects):
         if use_pandas:
@@ -611,7 +600,7 @@ def analyze(
                     query_str = f"select * from '{escaped}' limit {MAX_SAMPLE_SIZE}"
                 if autodoc:
                     table.description = get_description(
-                        _duckdb_sample_as_csv(conn, query_str),
+                        _duckdb_sample(conn, query_str),
                         language=lang,
                         ai_service=ai_service,
                     )

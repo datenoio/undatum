@@ -4,8 +4,9 @@ These functions wrap undatum/iterabledata operations as JSON-serializable tools
 suitable for LLM function-calling, LangChain, and MCP runtimes.
 
 The foundation tools (detect/describe/read/schema/analyze/stats/convert/doc/
-validate/plan/suggest/filter) are re-exported unchanged from iterabledata's
-``iterable.tools`` so there is a single source of truth. undatum then layers on a
+validate/plan/suggest/filter) are re-exported from iterabledata's ``iterable.tools`` so
+there is a single source of truth; those that send data to an AI provider are wrapped to
+mask personal data in the prompt. undatum then layers on a
 small set of tools for capabilities it adds on top of the foundation: ad-hoc
 DuckDB SQL over files, value-frequency analysis, and confirm-gated dedup/mask/
 sample transforms.
@@ -17,25 +18,29 @@ Every tool returns the same envelope as iterabledata:
 
 from __future__ import annotations
 
+from collections.abc import Callable
 from typing import Any
 
-# Re-export the iterabledata foundation tools unchanged (single source of truth).
+from iterable.tools import analyze_dataset as _analyze_dataset
 from iterable.tools import (
-    analyze_dataset,
+    # Re-export the iterabledata foundation tools unchanged (single source of truth), except
+    # the ones that send values of the file to an AI provider: these are wrapped below.
     compute_stats,
     convert_file,
     describe_capabilities,
     detect_format,
-    generate_documentation,
     infer_schema,
     plan_conversion,
     read_sample,
-    suggest_transform,
     tool_error,
     tool_success,
     translate_filter_tool,
     validate_data,
 )
+from iterable.tools import generate_documentation as _generate_documentation
+from iterable.tools import suggest_transform as _suggest_transform
+
+from ..common.errors import DependencyError, UndatumError
 
 __all__ = [
     "analyze_dataset",
@@ -73,6 +78,65 @@ def _json_safe(value: Any) -> Any:
     if isinstance(value, (list, tuple)):
         return [_json_safe(v) for v in value]
     return str(value)
+
+
+def _with_masked_prompt(
+    tool: Callable[..., dict[str, Any]],
+    path: str,
+    *args: Any,
+    provider: str | None,
+    options: dict[str, Any],
+) -> dict[str, Any]:
+    """Run an iterabledata tool that asks an AI provider, with personal data masked.
+
+    The rules are those of ``undatum ai doc``: always for a remote provider, and with
+    ``pii_detect`` or ``pii_mask_samples`` also the fields metacrafter finds.
+    """
+    from ..ai.redaction import prompt_masking
+
+    try:
+        masking = prompt_masking(
+            path,
+            provider,
+            detect=bool(options.get("pii_detect")),
+            asked=bool(options.get("pii_mask_samples")),
+        )
+    except DependencyError as exc:
+        return tool_error(str(exc), code="missing_dependencies")
+    except UndatumError as exc:
+        return tool_error(str(exc), code="pii_scan_failed")
+    with masking:
+        return tool(path, *args, **options)
+
+
+def analyze_dataset(path: str, autodoc: bool = False, **kwargs: Any) -> dict[str, Any]:
+    """Analyze dataset structure; optional AI documentation.
+
+    Personal data is masked in what a remote AI provider gets, not in the result.
+    """
+    if not autodoc:
+        return _analyze_dataset(path, **kwargs)
+    provider = kwargs.get("autodoc_provider")
+    return _with_masked_prompt(_analyze_dataset, path, True, provider=provider, options=kwargs)
+
+
+def generate_documentation(path: str, **kwargs: Any) -> dict[str, Any]:
+    """Generate AI documentation for a dataset (see iterabledata's tool for the options).
+
+    Personal data is masked in what a remote AI provider gets, not in the local parts of the
+    result (schema and statistics).
+    """
+    provider = kwargs.get("provider")
+    return _with_masked_prompt(_generate_documentation, path, provider=provider, options=kwargs)
+
+
+def suggest_transform(path: str, goal: str, **kwargs: Any) -> dict[str, Any]:
+    """Suggest a declarative transform spec for a dataset and goal.
+
+    Personal data is masked in what a remote AI provider gets.
+    """
+    provider = kwargs.get("provider")
+    return _with_masked_prompt(_suggest_transform, path, goal, provider=provider, options=kwargs)
 
 
 def _read_only_query_problem(query: str) -> str | None:
@@ -156,12 +220,14 @@ def frequency(
 
     from ..common.command_utils import get_iterable_options, iter_command_rows
     from ..common.s3_iterable import open_path
+    from ..io import open_source, require_fields
     from ..utils import field_values
 
     try:
         counter: Counter = Counter()
         total = 0
         opts = {"table": table, "flatten_nested": flatten_nested, **options}
+        require_fields(open_source(path, opts), [field])
         iterableargs = get_iterable_options(opts)
         source = open_path(path, mode="r", iterableargs=iterableargs)
         try:

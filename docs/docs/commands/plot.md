@@ -14,16 +14,16 @@ undatum plot data.csv --field age --type histogram --output age_dist.png
 undatum plot data.csv --field status --type bar
 
 # Generate scatter plot for two fields
-undatum plot data.csv --field x,y --type scatter --output scatter.png
+undatum plot data.csv --field age,score --type scatter --output scatter.png
 
 # Generate line plot
-undatum plot data.csv --field value --type line --output trend.png
+undatum plot data.csv --field amount --type line --output trend.png
 
 # Auto-detect plot type based on field type
 undatum plot data.csv --field age --output age_plot.png
 
 # Multiple fields in subplots
-undatum plot data.csv --field age,income,score --type histogram --output distributions.png
+undatum plot data.csv --field age,amount,score --type histogram --output distributions.png
 
 # Customize plot appearance
 undatum plot data.csv --field age --title "Age Distribution" \

@@ -19,6 +19,7 @@ from ..common.command_utils import get_iterable_options, iter_command_rows
 from ..common.filter import match_filter
 from ..common.progress import progress
 from ..common.s3_iterable import open_iterable_with_s3
+from ..io import open_source, require_fields
 
 logger = logging.getLogger(__name__)
 
@@ -76,6 +77,12 @@ class Plotter:
 
         # Parse field names
         fields = [f.strip() for f in field.split(",")]
+        value_field = options.get("value_field")
+        require_fields(
+            open_source(fromfile, options),
+            [*fields, *([value_field] if value_field else [])],
+            paths=False,
+        )
 
         # Auto-detect plot type if needed
         if plot_type == "auto":

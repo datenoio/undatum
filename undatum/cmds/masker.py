@@ -8,10 +8,11 @@ from ..common.command_utils import (
     iter_command_rows,
 )
 from ..common.errors import FileNotFoundError, PermissionError, ValidationError, find_similar_files
-from ..common.masking import mask_value
+from ..common.masking import record_masker
 from ..common.path_utils import validate_file_path
 from ..common.s3_iterable import open_path as open_iterable
 from ..common.writer import emit_records
+from ..io import open_source, require_fields
 from ..utils import get_option
 
 logger = logging.getLogger(__name__)
@@ -35,6 +36,10 @@ class Masker:
                 - salt: Optional salt for hashing
                 - format_in: Input format override
                 - format_out: Output format override
+
+        Raises:
+            ValidationError: If an option is missing or wrong, or no record has one of the
+                fields: its values would stay readable.
         """
         if options is None:
             options = {}
@@ -72,18 +77,18 @@ class Masker:
         # Get optional salt for hashing
         salt = get_option(options, "salt")
 
+        require_fields(open_source(fromfile, options), fields_to_mask, paths=False)
+
         # Get iterable options
         iterableargs = get_iterable_options(options)
 
         format_out = get_option(options, "format_out")
         logger.info(f"Masking fields: {fields_to_mask} using method: {method}")
 
+        mask_record = record_masker(fields_to_mask, method, salt)
         it_in = open_iterable(fromfile, mode="r", iterableargs=iterableargs)
         try:
-            masked = (
-                self._mask_record(record, fields_to_mask, method, salt)
-                for record in iter_command_rows(it_in, options)
-            )
+            masked = (mask_record(record) for record in iter_command_rows(it_in, options))
             count = emit_records(masked, tofile, format_out=format_out)
             logger.info("Masked %d records", count)
         finally:
@@ -103,8 +108,4 @@ class Masker:
         Returns:
             Record with masked fields
         """
-        masked = dict(record)
-        for field in fields_to_mask:
-            if field in masked:
-                masked[field] = mask_value(masked[field], method, field_name=field, salt=salt)
-        return masked
+        return record_masker(fields_to_mask, method, salt)(record)

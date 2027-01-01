@@ -92,6 +92,9 @@ class Enum(Operation[EnumConfig]):
 
     name = "enum"
 
+    def fields_added(self, cfg: EnumConfig) -> tuple[str, ...]:
+        return (cfg.field,)
+
     def apply(self, rows: Iterable[Any], cfg: EnumConfig) -> Iterator[Any]:
         counter = itertools.count(cfg.start)
         for row in rows:
@@ -127,6 +130,10 @@ class Explode(Operation[ExplodeConfig]):
     """Split a field into several records."""
 
     name = "explode"
+    follows_paths = False
+
+    def fields_used(self, cfg: ExplodeConfig) -> tuple[str, ...]:
+        return (cfg.field,)
 
     def apply(self, rows: Iterable[Any], cfg: ExplodeConfig) -> Iterator[Any]:
         for row in rows:
@@ -173,6 +180,12 @@ class Exclude(Operation[ExcludeConfig]):
     """Anti-join on key fields; the keys of the exclusion input are held in memory."""
 
     name = "exclude"
+
+    def fields_used(self, cfg: ExcludeConfig) -> tuple[str, ...]:
+        return cfg.on
+
+    def other_inputs(self, cfg: ExcludeConfig) -> tuple[Iterable[Any], ...]:
+        return (cfg.exclude,)
 
     def apply(self, rows: Iterable[Any], cfg: ExcludeConfig) -> Iterator[Any]:
         excluded = {_hashable(key_of(row, cfg.on)) for row in cfg.exclude}
@@ -253,6 +266,9 @@ class Cat(Operation[CatConfig]):
 
     name = "cat"
 
+    def fields_added(self, cfg: CatConfig) -> None:
+        return None
+
     def apply(self, rows: Iterable[Any], cfg: CatConfig) -> Iterator[Any]:
         inputs = [rows, *cfg.others]
         if cfg.mode == "columns":
@@ -328,6 +344,10 @@ class Transpose(Operation[TransposeConfig]):
     """Swap rows and columns; holds one column at a time, re-reading the input per field."""
 
     name = "transpose"
+
+    def fields_added(self, cfg: TransposeConfig) -> None:
+        return None
+
     streaming = Streaming.FULL
 
     def apply(self, rows: Iterable[Any], cfg: TransposeConfig) -> Iterator[Any]:
@@ -375,6 +395,10 @@ class Dedup(Operation[DedupConfig]):
     """Exact deduplication; keys are indexed in memory, then on disk."""
 
     name = "dedup"
+
+    def fields_used(self, cfg: DedupConfig) -> tuple[str, ...]:
+        return cfg.keys
+
     sql_holds_all_rows = True
 
     def columns(self, names: list[str], cfg: DedupConfig) -> list[str]:

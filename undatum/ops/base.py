@@ -35,6 +35,8 @@ class Operation(Generic[C]):
     # the input up to its limit while apply() stays bounded: it runs on request, or when
     # sql_fits() says this input keeps it small.
     sql_holds_all_rows: ClassVar[bool] = False
+    # Whether the fields in the configuration may be dotted paths into nested values.
+    follows_paths: ClassVar[bool] = True
 
     def apply(self, rows: Iterable[Any], cfg: C) -> Iterator[Any]:
         """Transform ``rows`` (dicts) lazily."""
@@ -68,6 +70,26 @@ class Operation(Generic[C]):
             cfg: Operation configuration.
         """
         return False
+
+    def fields_used(self, cfg: C) -> tuple[str, ...]:
+        """Fields named in ``cfg`` that the input must have (see :func:`undatum.io.require_fields`)."""
+        return ()
+
+    def fields_added(self, cfg: C) -> tuple[str, ...] | None:
+        """Fields the operation can add to those of its input.
+
+        ``None`` when they do not follow from ``cfg``: the fields later steps name are then not
+        checked against the input.
+        """
+        return ()
+
+    def fields_removed(self, cfg: C) -> tuple[str, ...]:
+        """Fields of the input that later steps cannot use any more, by their old name."""
+        return ()
+
+    def other_inputs(self, cfg: C) -> tuple[Iterable[Any], ...]:
+        """Inputs besides the first one that must have :meth:`fields_used` as well."""
+        return ()
 
     def columns(self, names: list[str], cfg: C) -> list[str] | None:
         """Columns the SQL form gives for the input columns ``names``, in its order.

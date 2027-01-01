@@ -7,7 +7,7 @@ import logging
 import os
 from collections.abc import Iterator
 from dataclasses import dataclass, field
-from typing import Any
+from typing import Any, ClassVar
 
 from ..common.command_utils import (
     duckdb_read_expr,
@@ -53,6 +53,8 @@ class RowSource:
 
     path: str
     options: dict[str, Any] = field(default_factory=dict)
+    # Every iteration opens the input again, so that its fields can be checked first.
+    rereadable: ClassVar[bool] = True
     # Fields of the records read so far, in the order in which they first appear.
     fields: dict[str, None] = field(default_factory=dict, init=False, repr=False, compare=False)
     # A spreadsheet's sheet, read once (fastexcel parses the whole sheet).

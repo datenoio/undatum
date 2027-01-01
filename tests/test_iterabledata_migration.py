@@ -49,7 +49,7 @@ class TestSelectorCommand:
 
         options = {
             "format_in": "jsonl",
-            "fields": "col1",
+            "fields": "name",
             "output": output_file,
             "engine": "iterable",
         }
@@ -66,7 +66,7 @@ class TestSelectorCommand:
 
         options = {
             "format_in": "jsonl",
-            "fields": "col1",
+            "fields": "name",
             "output": output_file,
             "engine": "iterable",
         }
@@ -81,7 +81,7 @@ class TestSelectorCommand:
         selector = Selector()
         output_file = str(tmp_path / "output.jsonl")
 
-        options = {"format_in": "jsonl", "fields": "col1,col2", "output": output_file}
+        options = {"format_in": "jsonl", "fields": "id,name", "output": output_file}
 
         selector.select(sample_jsonl_file, options)
 

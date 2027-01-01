@@ -48,6 +48,7 @@ from ..ops import (
     SliceConfig,
     SortConfig,
     TransposeConfig,
+    check_fields,
     compose_sql,
     get_operation,
     write_query,
@@ -122,6 +123,7 @@ class Dataset:
         """
         self._spec = SourceSpec(path=source, records=data, options=dict(options or {}), table=table)
         self._steps = steps
+        self._fields_checked = False
 
     # ------------------------------------------------------------------- sources
 
@@ -226,7 +228,17 @@ class Dataset:
             return records
         raise ValueError("No data source available")
 
+    def _check_fields(
+        self, extra: dict | None = None, then: Sequence[str] = (), *, paths: bool = False
+    ) -> None:
+        """Stop when a step, or ``then`` after the steps, names a field the source lacks."""
+        if then or self._steps and not self._fields_checked:
+            steps = [(get_operation(call.name), call.config) for call in self._steps]
+            check_fields(steps, self._source_rows(extra), then, paths=paths)
+            self._fields_checked = True
+
     def _rows(self, extra: dict | None = None) -> Iterator[Any]:
+        self._check_fields(extra)
         rows: Iterable[Any] = self._source_rows(extra)
         for call in self._steps:
             rows = get_operation(call.name).apply(rows, call.config)
@@ -276,6 +288,7 @@ class Dataset:
         spec = self._spec
         if (spec.path is None and spec.table is None) or engine == "python":
             return None
+        self._check_fields(extra)
         steps = [(get_operation(call.name), call.config) for call in self._steps]
         holds_all_rows = any(op.sql_holds_all_rows for op, _ in steps)
         if holds_all_rows and engine != "duckdb" and not may_fit(steps):
@@ -852,6 +865,7 @@ class Dataset:
             List of dicts with the field values
         """
         names = _as_tuple(fields)
+        self._check_fields(then=names)
         groups = self._sql(
             lambda conn, query: _groups(conn, query, names), workload="ordered", columns=list(names)
         )
@@ -871,6 +885,7 @@ class Dataset:
             List of dicts with the field values and ``count``
         """
         names = _as_tuple(fields)
+        self._check_fields(then=names)
         groups = self._sql(
             lambda conn, query: _groups(conn, query, names, counts=True),
             workload="ordered",
@@ -907,6 +922,7 @@ class Dataset:
             rule_set = parse_validation_rules(rules)
         else:
             rule_set = ValidationRuleSet([ValidationRule(rule) for rule in rules])
+        self._check_fields(then=rule_set.expected_fields, paths=True)
         violations: list[dict[str, Any]] = []
         records = valid = 0
         for index, row in enumerate(self._rows()):
@@ -1259,6 +1275,7 @@ class _TableSource:
 
     format_id = "arrow"
     path = None
+    rereadable = True
 
     def __init__(self, table: Any):
         self.table = table

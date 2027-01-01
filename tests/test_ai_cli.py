@@ -204,8 +204,10 @@ class TestAiSuggest:
         assert "user_id" in rows[0]
         assert "id" not in rows[0]
 
+    @patch.object(importlib.import_module("iterable.ai.semantic"), "run_metacrafter_scan")
     @patch.object(_AI_DOC, "generate")
-    def test_doc_passes_tables_cache_pii(self, mock_generate):
+    def test_doc_passes_tables_cache_pii(self, mock_generate, mock_scan):
+        mock_scan.return_value = []
         mock_generate.return_value = "# Documentation"
         result = runner.invoke(
             app,

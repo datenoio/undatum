@@ -106,6 +106,35 @@ def test_sample_masking_defaults(fake, provider, mask, masked):
     assert "Paris" in sample
 
 
+@pytest.mark.parametrize(
+    "data",
+    [
+        [{"id": 1, "user": {"email": "ann@example.com", "city": "Oslo"}, "phones": ["+79"]}],
+        [["id", "user", "phones"], [1, {"email": "ann@example.com", "city": "Oslo"}, ["+79"]]],
+        '{"id": 1, "user": {"email": "ann@example.com", "city": "Oslo"}, "phones": ["+79"]}\n',
+        'id,user,phones\n1,"{""email"": ""ann@example.com"", ""city"": ""Oslo""}",+79\n',
+    ],
+    ids=["records", "rows", "json lines", "csv"],
+)
+def test_nested_samples(fake, data):
+    """JSON Lines text was read as CSV, and only top-level names were looked at."""
+    masked = AIService("openai").prepare_sample(data)
+    assert masked == 'id,user,phones\n1,"{""email"": ""***"", ""city"": ""Oslo""}",***\n'
+    plain = AIService("ollama").prepare_sample(data)
+    assert "ann@example.com" in plain and "+79" in plain and "***" not in plain
+
+
+def test_sample_edge_cases(fake):
+    service = AIService("openai", pii_fields=["name", "user.age"])
+    assert service.prepare_sample("") == service.prepare_sample([]) == ""
+    # A cell without a column name could hold anything.
+    assert service.prepare_sample("id,name\n1,Ann,ann@example.com\n") == "id,name\n1,***,***\n"
+    records = [{"id": 1}, {"user": {"age": 5, "n": None}}, "text"]
+    assert service.prepare_sample(records) == (
+        'id,user,value\n1,,\n,"{""age"": ""***"", ""n"": null}",\n,,text\n'
+    )
+
+
 def test_long_samples_are_truncated(fake):
     sample = AIService("ollama").prepare_sample("a\n" + "x" * 10_000)
     assert sample.endswith("(truncated)") and len(sample) < 4100
@@ -243,6 +272,53 @@ def test_doc_autodoc(fake):
     )
     assert "Fake title" in result.stdout
     assert "Paris" in _sent(fake) and "alice@example.com" not in _sent(fake)
+
+
+NESTED = '{"id": 1, "user": {"email": "ann@example.com", "age": 31}, "city": "Oslo"}\n'
+
+
+@pytest.mark.parametrize("name", ["people.csv", "nested.jsonl"])
+@pytest.mark.parametrize(
+    "args",
+    [
+        ["doc"],
+        ["doc", "--flatten-nested"],
+        ["doc", "--engine", "python"],
+        ["analyze"],
+        ["analyze", "--flatten-nested"],
+        ["analyze", "--engine", "python"],
+        ["package", "create", "--output", "datapackage.json"],
+    ],
+    ids=" ".join,
+)
+def test_autodoc_sends_no_personal_data(fake, tmp_path, args, name):
+    """The Python engine and nested objects sent the values to the provider."""
+    (tmp_path / "nested.jsonl").write_text(NESTED, encoding="utf8")
+    command = args[:2] if args[0] == "package" else args[:1]
+    options = args[len(command) :]
+    _invoke([*command, name, "--autodoc", "--ai-provider", "openai", *options])
+    sent = _sent(fake)
+    assert "data sample" in sent and ("Paris" in sent or "Oslo" in sent)
+    assert "example.com" not in sent
+
+
+@pytest.mark.parametrize("option", ["--pii-detect", "--pii-mask-samples"])
+def test_doc_autodoc_masks_scanned_fields(fake, monkeypatch, option):
+    """The fields metacrafter found were masked in the report, not in the prompts."""
+    entries = [{"key": "city", "tags": ["pii"]}]
+    monkeypatch.setattr("undatum.cmds.doc._run_metacrafter_scan", lambda filename: entries)
+    _invoke(["doc", "people.csv", "--autodoc", "--ai-provider", "openai", option])
+    assert "data sample" in _sent(fake) and "Paris" not in _sent(fake)
+
+
+def test_doc_autodoc_needs_the_scan_without_samples(fake, monkeypatch):
+    """--sample-size 0 leaves the samples out of the report, not out of the prompts."""
+    monkeypatch.setattr("undatum.cmds.doc._run_metacrafter_scan", lambda filename: None)
+    monkeypatch.setattr("shutil.which", lambda name: None)
+    args = ["doc", "people.csv", "--pii-mask-samples", "--sample-size", "0"]
+    assert CliRunner().invoke(app, args).exit_code == 0
+    result = CliRunner().invoke(app, [*args, "--autodoc", "--ai-provider", "openai"])
+    assert "without --autodoc" in str(result.exception) and _sent(fake) == ""
 
 
 def test_doc_autodoc_local_provider_unmasked(fake):

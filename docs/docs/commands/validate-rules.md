@@ -37,6 +37,11 @@ undatum validate data.csv --rules rules.yml --json
 undatum validate data.csv --rules rules.yml -O jsonl > violations.jsonl
 ```
 
+A rule whose field is in no record stops the run (exit code 1), because it would pass for every
+record and make a misspelled name look like clean data. The `required` key says what a missing
+field means: with `required: true` every record is a violation, and with `required: false` the
+data may lack the field. Properties of data contracts are optional unless they are required.
+
 With `-O jsonl` every line is one violation:
 `{"rule", "field", "severity", "row", "value", "message", "rule_type"}`; the summary goes to
 stderr. `--json` prints the [`undatum.validate/1`](/commands/json-output) report.
@@ -75,7 +80,7 @@ process).
 
 | Key | Checks |
 |-----|--------|
-| `required` | true: the field must be present and not empty (not_null) |
+| `required` | true: the field must be present and not empty (not_null); false: the data may lack the field |
 | `unique` | true: no value may repeat across the file |
 | `min` / `max` | numeric range (inclusive) |
 | `min_length` / `max_length` | text length range |

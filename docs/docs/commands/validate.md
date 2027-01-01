@@ -73,7 +73,7 @@ rules:
 
 **Rule Types:**
 
-- **Required**: `required: true` - Field must be present and non-empty
+- **Required**: `required: true` - Field must be present and non-empty; `required: false` - the data may lack the field (without the key, a field that no record has is an error)
 - **Type**: `type: string|number|integer|float|boolean` - Value type validation
 - **Format**: `format: email|url|uuid` - Format validation
 - **Range**: `min`, `max` for numbers; `min_length`, `max_length` for strings
@@ -190,10 +190,10 @@ Simple single-rule validation for quick checks:
 undatum validate --rule common.email --fields email data.jsonl
 
 # Validate Russian INN
-undatum validate --rule ru.org.inn --fields VendorINN data.jsonl --mode stats
+undatum validate --rule ru.org.inn --fields VendorINN vendors.jsonl --mode stats
 
 # Output invalid records
-undatum validate --rule ru.org.inn --fields VendorINN data.jsonl --mode invalid
+undatum validate --rule ru.org.inn --fields VendorINN vendors.jsonl --mode invalid
 ```
 
 **Available built-in validation rules:**

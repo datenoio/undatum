@@ -54,6 +54,16 @@ class Rename(Operation[RenameConfig]):
     """Rename fields."""
 
     name = "rename"
+    follows_paths = False
+
+    def fields_used(self, cfg: RenameConfig) -> tuple[str, ...]:
+        return tuple(cfg.mapping or ())
+
+    def fields_added(self, cfg: RenameConfig) -> tuple[str, ...] | None:
+        return None if cfg.pattern else tuple((cfg.mapping or {}).values())
+
+    def fields_removed(self, cfg: RenameConfig) -> tuple[str, ...]:
+        return tuple(cfg.mapping or ())
 
     def apply(self, rows: Iterable[Any], cfg: RenameConfig) -> Iterator[Any]:
         names: dict[str, str] = {}
@@ -107,6 +117,10 @@ class Fill(Operation[FillConfig]):
     """Fill empty values."""
 
     name = "fill"
+    follows_paths = False
+
+    def fields_used(self, cfg: FillConfig) -> tuple[str, ...]:
+        return cfg.fields or ()
 
     def apply(self, rows: Iterable[Any], cfg: FillConfig) -> Iterator[Any]:
         if cfg.strategy == "backward":
@@ -186,6 +200,10 @@ class Replace(Operation[ReplaceConfig]):
     """Replace text in a field."""
 
     name = "replace"
+    follows_paths = False
+
+    def fields_used(self, cfg: ReplaceConfig) -> tuple[str, ...]:
+        return (cfg.field,)
 
     def apply(self, rows: Iterable[Any], cfg: ReplaceConfig) -> Iterator[Any]:
         count = 0 if cfg.global_replace else 1
@@ -248,6 +266,10 @@ class Search(Operation[SearchConfig]):
     """Filter records by a regular expression."""
 
     name = "search"
+    follows_paths = False
+
+    def fields_used(self, cfg: SearchConfig) -> tuple[str, ...]:
+        return cfg.fields or ()
 
     def apply(self, rows: Iterable[Any], cfg: SearchConfig) -> Iterator[Any]:
         regex = re.compile(cfg.pattern, re.IGNORECASE if cfg.ignore_case else 0)

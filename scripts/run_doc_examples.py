@@ -172,6 +172,9 @@ def make_fixtures(target: pathlib.Path) -> None:
             "region": "north" if i % 2 else "south",
             "level": "ERROR" if i % 3 == 0 else "INFO",
             "message": f"event {i}",
+            "text": f"old text {i}",
+            "code": f"{i:04d}",
+            "categories": "a|b" if i % 2 else "c",
         }
         for i, (name, age, city, country, amount, status, category) in enumerate(
             [
@@ -209,6 +212,7 @@ def make_fixtures(target: pathlib.Path) -> None:
     for name in ("nested", "nested1", "nested2", "left", "right", "skip"):
         _write_jsonl(target / f"{name}.jsonl", nested)
     _write_jsonl(target / "logs.jsonl", rows)
+    _write_jsonl(target / "vendors.jsonl", [{"id": 1, "VendorINN": "7707083893"}])
     (target / "data.json").write_text(json.dumps(rows, indent=1), encoding="utf8")
     response = {"total": len(rows), "items": rows}
     (target / "response.json").write_text(json.dumps(response), encoding="utf8")
