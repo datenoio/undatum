@@ -251,6 +251,7 @@ class Joiner:
         # Build hash index from file2 (right side)
         iterable2 = open_iterable(file2, mode="r", iterableargs=iterableargs2)
         file2_index = {}
+        null_key_rows2 = []
 
         try:
             count2 = 0
@@ -267,6 +268,9 @@ class Joiner:
                         if key not in file2_index:
                             file2_index[key] = []
                         file2_index[key].append(item)
+                    elif join_type in ("right", "full", "outer"):
+                        # Null keys never match, but outer joins still return these rows.
+                        null_key_rows2.append(item)
         finally:
             iterable2.close()
 
@@ -309,6 +313,7 @@ class Joiner:
                 for key, items2 in file2_index.items():
                     if key not in matched_keys:
                         yield from items2
+                yield from null_key_rows2
 
         to_file = get_option(options, "output")
         count = _write_joined(
