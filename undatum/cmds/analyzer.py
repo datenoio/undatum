@@ -34,7 +34,7 @@ from ..common.command_utils import (
 from ..common.duckdb_config import duckdb_connection
 from ..common.engine_selector import detect_file_type, is_format_supported_by_duckdb
 from ..common.errors import UndatumError, ValidationError, cli_guidance
-from ..common.format_names import format_from_name
+from ..common.format_names import codec_id, format_from_name
 from ..common.json_layout import needs_python_reader
 from ..common.schema_utils import duckdb_decompose
 from ..common.tables import format_table
@@ -477,10 +477,7 @@ def analyze(
             ftype = detect_file_type(filename)
             if ftype["success"]:
                 filetype = ftype["datatype"].id()
-                if ftype["codec"] is not None:
-                    # iterabledata 1.2's 7z codec has no id()
-                    codec_id = getattr(ftype["codec"], "id", None)
-                    compression = codec_id() if codec_id else fileext
+                compression = codec_id(ftype["codec"], filename) or compression
     if filetype is None and fileext == "docx":
         filetype = "docx"
     if filetype is None:

@@ -26,7 +26,7 @@ from ..common.command_utils import (
 from ..common.duckdb_config import duckdb_connection, one_thread
 from ..common.engine_selector import detect_file_type, validate_engine
 from ..common.errors import UndatumError, cli_guidance, exit_code_for
-from ..common.format_names import format_from_name
+from ..common.format_names import codec_id, format_from_name
 from ..common.json_layout import json_lines_copy, needs_python_reader
 from ..common.progress import progress
 from ..common.schema_utils import duckdb_decompose, duckdb_to_json_schema_type
@@ -251,11 +251,7 @@ def build_schema(
                     if hasattr(ftype["datatype"], "id")
                     else str(ftype["datatype"])
                 )
-                detected_compression = (
-                    ftype["codec"].id()
-                    if ftype.get("codec") and hasattr(ftype["codec"], "id")
-                    else (str(ftype["codec"]) if ftype.get("codec") else "raw")
-                )
+                detected_compression = codec_id(ftype.get("codec"), filename) or "raw"
                 if filetype is None:
                     filetype = detected_filetype
                 if compression is None:
