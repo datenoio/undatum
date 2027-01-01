@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import os
+from typing import Any
 
 # Extension -> format id, for the formats undatum reads and writes most.
 FAST_FORMATS = {
@@ -40,6 +41,18 @@ def format_from_name(path: str) -> tuple[str, str | None] | None:
     if fmt is None:
         return None
     return fmt, codec
+
+
+def codec_id(codec: Any, path: str) -> str | None:
+    """Name of an iterabledata codec class, such as ``gz``, or ``None`` without a codec.
+
+    The bzip2 and 7z codecs of iterabledata 1.3 have no ``id()``; the extension of ``path``
+    names them.
+    """
+    if codec is None:
+        return None
+    name = getattr(codec, "id", None)
+    return str(name()) if name is not None else path.rsplit(".", 1)[-1].lower()
 
 
 def is_duckdb_header(head: bytes) -> bool:

@@ -64,7 +64,7 @@ they take those commands' options.
 Parquet, plain or compressed with gzip or zstd. Other formats and codecs (`.bz2`, `.xz`, `.lz4`,
 `.zip`), compressed Parquet and CSV that is not UTF-8 are read by the Python engine: the fields come
 from the first 100,000 records, and counting a larger file takes as long as `undatum count`. A file
-that cannot be read (`.7z` and `.parquet.zst` files, damaged files) stops the command with an error
+that cannot be read (`.parquet.zst` files, damaged files) stops the command with an error
 and a non-zero exit code; `--engine duckdb` does not switch to the Python engine and stops as well.
 
 **Supported schema formats:**

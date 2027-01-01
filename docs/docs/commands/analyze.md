@@ -40,7 +40,7 @@ undatum analyze nested.jsonl --flatten-nested
 DuckDB reads CSV, JSON, JSON Lines and Parquet, plain or compressed with gzip or zstd (Parquet:
 plain only). Every other format and codec (ORC, Arrow, `.bz2`, `.xz`, `.lz4`, compressed Parquet, ...)
 is read by the Python engine: the fields come from the first `--limit` records, and the whole file is
-read to count them. A file that cannot be read (damaged, `.7z`, `.parquet.zst`, an unknown
+read to count them. A file that cannot be read (damaged, `.parquet.zst`, an unknown
 extension) stops the command with an error and a non-zero exit code. `--engine duckdb` does not
 switch to the Python engine and stops as well, except for a `.json` file that holds one object: only the
 Python engine finds the records inside it.

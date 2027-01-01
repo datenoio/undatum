@@ -10,7 +10,7 @@ undatum supports **140+ formats** via [iterabledata](https://github.com/datenoio
 Capabilities differ by format: many are **read-only**, some require extras, and streaming
 support varies.
 
-undatum requires **Python 3.11+** and **iterabledata ≥ 1.0.21** (installed with undatum), which
+undatum requires **Python 3.11+** and **iterabledata ≥ 1.3** (installed with undatum), which
 provides the open-data pack, lakehouse writes, codec profiles and Avro writes. Run
 `undatum formats list` to see what your install actually exposes.
 
@@ -181,7 +181,7 @@ cat response.json | undatum head - --format-in jsonl  # the whole object as one 
 
 ### Compression
 
-Read and write through compressed containers without manual decompression: **GZ, XZ, BZ2, ZIP, ZSTD, LZ4, 7Z**, and other codecs supported by iterabledata. Codec profiles `fast` / `balanced` / `max` are available in iterabledata 1.0.17+; `undatum repack` defaults to maximum compression.
+Read and write through compressed containers without manual decompression: **GZ, XZ, BZ2, ZIP, ZSTD, LZ4**, and other codecs supported by iterabledata. **7Z** archives can be read but not written. Of a ZIP or 7Z archive with several files, the first one is read, with a warning. Codec profiles `fast` / `balanced` / `max` are available in iterabledata 1.0.17+; `undatum repack` defaults to maximum compression.
 
 ```bash
 # Process JSONL inside a ZIP or XZ archive

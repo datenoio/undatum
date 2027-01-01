@@ -72,7 +72,7 @@ def detect_engine(
 
     compression = "raw"
     if filetype is None:
-        from .format_names import format_from_name
+        from .format_names import codec_id, format_from_name
 
         # Common extensions are recognised without importing iterabledata (about 0.5 s).
         named = format_from_name(fromfile)
@@ -83,8 +83,7 @@ def detect_engine(
             ftype: Any = detect_file_type(fromfile)
             if ftype["success"]:
                 filetype = ftype["datatype"].id()
-                if ftype["codec"] is not None:
-                    compression = ftype["codec"].id()
+                compression = codec_id(ftype["codec"], fromfile) or compression
 
     logger.debug("File filetype %s and compression %s", filetype, compression)
 

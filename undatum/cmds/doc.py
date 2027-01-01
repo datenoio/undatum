@@ -13,6 +13,7 @@ from iterable.helpers.detect import detect_file_type
 from ..ai import get_ai_service, get_structured_metadata
 from ..ai.redaction import pii_field_names, require_pii_scan
 from ..common.command_utils import get_iterable_options, iter_command_rows
+from ..common.format_names import codec_id
 from ..common.s3_iterable import open_path as open_iterable
 from ..common.schema_utils import duckdb_decompose
 from ..common.tables import format_table
@@ -649,8 +650,7 @@ class Documenter:
             ftype = detect_file_type(fromfile)
             if ftype["success"]:
                 filetype = ftype["datatype"].id()
-                if ftype["codec"] is not None:
-                    compression = ftype["codec"].id()
+                compression = codec_id(ftype["codec"], fromfile) or compression
         logger.debug("doc: input type=%s compression=%s", filetype, compression)
 
         encoding = get_option(options, "encoding")

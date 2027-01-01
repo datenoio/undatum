@@ -7,6 +7,18 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased](https://github.com/datenoio/undatum/compare/v2.1.1...HEAD)
 
+### Added
+
+- **iterabledata 1.3** — `iterabledata>=1.3.0,<1.4` and, to read `.7z`, `py7zr>=1.0`. Its fixes reach undatum:
+  - `.7z` files can be read, `.zip` files written, and `.xlsx` and `.ods` read and written with compression (`.xlsx.gz`). Writing `.7z` stops with an error that says so. Of an archive with several files undatum reads the first one, and a warning now names the others.
+  - **Values read from CEF, N-Triples, N-Quads and InfluxDB Line Protocol files can differ:** the CEF extension `src=10.0.0.1 dst=2.1.2.2` was read as one field, and escapes were decoded wrongly.
+  - `convert` of records that do not fit N-Triples, N-Quads, InfluxDB Line Protocol, KML, GML, LIBSVM, MBOX, LTSV, XYZ or PDB stops with exit code 1 and writes nothing. It wrote empty or broken records with exit code 0. **Files that earlier versions wrote in these formats from ordinary tables are worth checking.**
+
+### Fixed
+
+- **Records that the output format cannot hold are a user error** — the message starts with `Cannot write the output` and the exit code is 1, instead of `Internal error (WriteError)` and 4.
+- **`.bz2` and `.7z` files of less common formats** — `head data.ltsv.bz2` and other commands stopped with `type object 'BZIP2Codec' has no attribute 'id'`.
+
 ## [2.1.1](https://github.com/datenoio/undatum/compare/v2.1.0...v2.1.1) - 2027-01-01
 
 Upgrading: this release stops personal data from being written or sent where masking was expected. Commands now fail on field names the data does not have.
