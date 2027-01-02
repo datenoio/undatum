@@ -31,7 +31,7 @@ undatum join left.jsonl right.jsonl --on capital_city.lat --flatten-nested --out
 - `--filetype1` / `--filetype2` — override type detection per file
 - `--engine`, `--progress` / `--no-progress`
 
-A null or missing join key does not match another key. Right and full outer joins still return rows from the second file with such keys, as unmatched rows.
+A null or missing join key does not match another key. Right and full outer joins still return rows from the second file with such keys, as unmatched rows. With several key fields this holds in DuckDB; the Python engine matches rows whose keys have nulls in the same fields.
 
 Also accepts `--flatten-nested`, `--on-error`, `--error-log`, and `--quotechar` ([shared options](/commands/shared-options)).
 
