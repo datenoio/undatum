@@ -1,6 +1,7 @@
 name: Release
 
-# Order: verify -> test -> build -> install-gate + binaries + container -> publish -> GitHub release.
+# Order: verify -> test -> build -> install-gate + binaries + container -> container-tags ->
+# publish -> GitHub release.
 # Nothing is published unless every earlier job succeeded. Tags with "rc" go to TestPyPI.
 on:
   push:
@@ -106,15 +107,17 @@ jobs:
       attestations: write
 
   container:
-    name: Container image (${{ matrix.variant }})
+    name: Container image (${{ matrix.variant }}, ${{ matrix.arch }})
     needs: [verify, install-gate]
-    runs-on: ubuntu-latest
+    # Each architecture on its own machine: emulation is slow and hides CPU problems.
+    runs-on: ${{ matrix.arch == 'arm64' && 'ubuntu-24.04-arm' || 'ubuntu-latest' }}
     permissions:
       contents: read
       packages: write
     strategy:
       matrix:
         variant: [core, full]
+        arch: [amd64, arm64]
     env:
       IMAGE: ghcr.io/${{ github.repository_owner }}/undatum
     steps:
@@ -127,8 +130,8 @@ jobs:
           load: true
           tags: undatum:release
           build-args: EXTRAS=${{ matrix.variant == 'full' && 'full' || '' }}
-          cache-from: type=gha,scope=release-${{ matrix.variant }}
-          cache-to: type=gha,mode=max,scope=release-${{ matrix.variant }}
+          cache-from: type=gha,scope=release-${{ matrix.variant }}-${{ matrix.arch }}
+          cache-to: type=gha,mode=max,scope=release-${{ matrix.variant }}-${{ matrix.arch }}
       - name: Smoke test
         run: |
           mkdir -p smoke && printf 'id,city\n1,Berlin\n2,Paris\n' > smoke/data.csv
@@ -136,33 +139,80 @@ jobs:
           test "$(docker run --rm undatum:release --version)" = "undatum ${GITHUB_REF_NAME#v}"
           docker run --rm -v "$PWD/smoke:/data" undatum:release convert data.csv data.parquet
           test "$(docker run --rm -v "$PWD/smoke:/data" undatum:release count data.parquet)" = "2"
-      - name: Tags
-        id: tags
-        run: |
-          version="${GITHUB_REF_NAME#v}"
-          suffix=""; [ "${{ matrix.variant }}" = "full" ] && suffix="-full"
-          tags="$IMAGE:$version$suffix"
-          if [ "${{ needs.verify.outputs.prerelease }}" = "false" ]; then
-            tags="$tags,$IMAGE:latest$suffix"
-          fi
-          echo "tags=$tags" >> "$GITHUB_OUTPUT"
       - uses: docker/login-action@v4
         with:
           registry: ghcr.io
           username: ${{ github.actor }}
           password: ${{ secrets.GITHUB_TOKEN }}
-      - name: Push
+      # Pushed without a tag: container-tags names the images once every build has passed.
+      - name: Push by digest
+        id: push
         uses: docker/build-push-action@v7
         with:
           context: .
-          push: true
-          tags: ${{ steps.tags.outputs.tags }}
+          outputs: type=image,name=${{ env.IMAGE }},push-by-digest=true,name-canonical=true,push=true
           build-args: EXTRAS=${{ matrix.variant == 'full' && 'full' || '' }}
-          cache-from: type=gha,scope=release-${{ matrix.variant }}
+          cache-from: type=gha,scope=release-${{ matrix.variant }}-${{ matrix.arch }}
+      - name: Save the digest
+        env:
+          DIGEST: ${{ steps.push.outputs.digest }}
+        run: |
+          test -n "$DIGEST"
+          mkdir -p digests && echo "$DIGEST" > "digests/${{ matrix.arch }}"
+      # The name must not match "undatum-*", which github-release attaches to the release.
+      - uses: actions/upload-artifact@v7
+        with:
+          name: image-digest-${{ matrix.variant }}-${{ matrix.arch }}
+          path: digests/
+          if-no-files-found: error
+
+  container-tags:
+    name: Container tags (${{ matrix.variant }})
+    needs: [verify, container]
+    runs-on: ubuntu-latest
+    permissions:
+      packages: write
+    strategy:
+      matrix:
+        variant: [core, full]
+    env:
+      IMAGE: ghcr.io/${{ github.repository_owner }}/undatum
+    steps:
+      - uses: actions/download-artifact@v8
+        with:
+          pattern: image-digest-${{ matrix.variant }}-*
+          path: digests/
+          merge-multiple: true
+      - uses: docker/setup-buildx-action@v4
+      - uses: docker/login-action@v4
+        with:
+          registry: ghcr.io
+          username: ${{ github.actor }}
+          password: ${{ secrets.GITHUB_TOKEN }}
+      - name: Tag one image for both architectures
+        env:
+          VARIANT: ${{ matrix.variant }}
+          PRERELEASE: ${{ needs.verify.outputs.prerelease }}
+        run: |
+          version="${GITHUB_REF_NAME#v}"
+          suffix=""; if [ "$VARIANT" = "full" ]; then suffix="-full"; fi
+          tags=(--tag "$IMAGE:$version$suffix")
+          if [ "$PRERELEASE" = "false" ]; then tags+=(--tag "$IMAGE:latest$suffix"); fi
+          images=()
+          for arch in amd64 arm64; do
+            digest=$(cat "digests/$arch")
+            images+=("$IMAGE@$digest")
+          done
+          # Look at the joined index before any tag moves.
+          docker buildx imagetools create --dry-run "${tags[@]}" "${images[@]}" > index.json
+          for arch in amd64 arm64; do
+            jq -e --arg arch "$arch" 'any(.manifests[]; .platform.os == "linux" and .platform.architecture == $arch)' index.json
+          done
+          docker buildx imagetools create "${tags[@]}" "${images[@]}"
 
   publish-testpypi:
     if: needs.verify.outputs.prerelease == 'true'
-    needs: [verify, install-gate, binaries, container]
+    needs: [verify, install-gate, binaries, container-tags]
     runs-on: ubuntu-latest
     environment: testpypi
     permissions:
@@ -196,7 +246,7 @@ jobs:
 
   publish-pypi:
     if: needs.verify.outputs.prerelease == 'false'
-    needs: [verify, install-gate, binaries, container]
+    needs: [verify, install-gate, binaries, container-tags]
     runs-on: ubuntu-latest
     # Configure required reviewers on the "pypi" environment for a manual approval step.
     environment: pypi

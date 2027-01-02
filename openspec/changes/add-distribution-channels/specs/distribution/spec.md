@@ -16,12 +16,17 @@ release, and SHALL document it as the official macOS installation path next to p
 ## ADDED Requirements
 
 ### Requirement: Container Image
-Each release SHALL publish a container image with undatum as the entrypoint, running as a non-root
-user, and verified by a smoke test before publication.
+Each release SHALL publish a container image for linux/amd64 and linux/arm64 with undatum as the
+entrypoint, running as a non-root user, and verified by a smoke test on each architecture before
+publication.
 
 #### Scenario: Run in a container
 - **WHEN** a user runs `docker run --rm -v "$PWD:/data" ghcr.io/datenoio/undatum:latest stats /data/file.csv`
 - **THEN** statistics for `file.csv` are printed
+
+#### Scenario: Run on an arm64 machine
+- **WHEN** a user on an arm64 machine runs `docker run --rm ghcr.io/datenoio/undatum:latest --version`
+- **THEN** Docker selects the arm64 image and the version is printed without emulation
 
 ### Requirement: Conda-Forge Package
 The project SHALL maintain a conda-forge package for undatum releases.
