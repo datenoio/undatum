@@ -55,6 +55,9 @@ docker run --rm -v "$PWD:/data" ghcr.io/datenoio/undatum:latest-full mcp serve -
 The image runs as a non-root user with `/data` as the working directory; `undatum` is the
 entrypoint. Build it yourself with `docker build -t undatum .` (`--build-arg EXTRAS=full`).
 
+Images up to 2.2.0 are built for amd64 only; later ones also for arm64 (Apple Silicon, AWS
+Graviton). On an arm64 machine, run an amd64-only image with `--platform linux/amd64`.
+
 ### Every channel at a glance
 
 | Channel | Command | Status |

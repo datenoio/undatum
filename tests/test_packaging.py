@@ -7,6 +7,8 @@ import re
 import subprocess
 from pathlib import Path
 
+import yaml
+
 ROOT = Path(__file__).resolve().parent.parent
 SPEC_PATH = ROOT / "packaging" / "undatum.spec"
 
@@ -78,6 +80,37 @@ def test_dockerfile_runs_as_non_root_user():
     lines = (ROOT / ".dockerignore").read_text(encoding="utf8").splitlines()
     ignore = [line for line in lines if line and not line.startswith("#")]
     assert ignore[0] == "*" and "!undatum/" in ignore
+
+
+def _workflow_jobs(name: str) -> dict:
+    text = (ROOT / ".github" / "workflows" / name).read_text(encoding="utf8")
+    return yaml.safe_load(text)["jobs"]
+
+
+def test_container_images_cover_amd64_and_arm64():
+    release, pull_request = _workflow_jobs("release.yml"), _workflow_jobs("container.yml")
+    for job in (release["container"], pull_request["build"]):
+        assert job["strategy"]["matrix"] == {
+            "variant": ["core", "full"],
+            "arch": ["amd64", "arm64"],
+        }
+        assert "ubuntu-24.04-arm" in job["runs-on"]
+    # Tags appear after every image passed its smoke test, and before anything reaches PyPI.
+    assert "container" in release["container-tags"]["needs"]
+    for publish in ("publish-pypi", "publish-testpypi"):
+        assert "container-tags" in release[publish]["needs"]
+
+
+def test_image_digests_stay_out_of_the_github_release():
+    jobs = _workflow_jobs("release.yml")
+    uploads = [
+        step["with"]["name"]
+        for step in jobs["container"]["steps"]
+        if "upload-artifact" in step.get("uses", "")
+    ]
+    attached = [step.get("with", {}).get("pattern") for step in jobs["github-release"]["steps"]]
+    assert uploads and "undatum-*" in attached
+    assert not any(name.startswith("undatum-") for name in uploads)
 
 
 def test_pyinstaller_spec_exists():

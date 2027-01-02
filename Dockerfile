@@ -5,7 +5,7 @@
 #                                                              # the DuckDB extensions
 #   docker run --rm -v "$PWD:/data" undatum convert data.csv data.parquet
 #
-# The release workflow builds both variants and publishes them to
+# The release workflow builds both variants for amd64 and arm64 and publishes them to
 # ghcr.io/datenoio/undatum:<version> and ghcr.io/datenoio/undatum:<version>-full.
 
 ARG PYTHON_VERSION=3.12

@@ -32,6 +32,8 @@ from there as a check, without touching PyPI.
 | build | sdist and wheel with build provenance attestations |
 | install-gate | the built wheel installs into a clean environment and real commands run |
 | binaries | PyInstaller single-file binaries for Linux, macOS and Windows (attested) |
+| container | both image variants, built and smoke-tested on amd64 and arm64 machines and pushed to GHCR without a tag |
+| container-tags | joins the two architectures under `X.Y.Z` and `latest` (`-full` for the full variant); `rc` tags leave `latest` alone |
 | publish-testpypi / verify-testpypi | release candidates only |
 | publish-pypi | final releases; waits until a maintainer approves the deployment to the `pypi` environment |
 | github-release | GitHub release with notes from the commits, the distributions and binaries |

@@ -10,7 +10,8 @@ users have no reliable path.
 - Homebrew formula in a `datenoio/homebrew-tap` (and a homebrew-core submission once stable),
   updated automatically on release.
 - Container image `ghcr.io/datenoio/undatum:<version>` (slim base, non-root user, `undatum` as
-  entrypoint), plus a `-full` variant with all extras; built and smoke-tested on release.
+  entrypoint) for amd64 and arm64, plus a `-full` variant with all extras; built and smoke-tested
+  on release.
 - conda-forge feedstock with the core dependencies.
 - README and installation page list all channels with the same smoke command.
 

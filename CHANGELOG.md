@@ -7,6 +7,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased](https://github.com/datenoio/undatum/compare/v2.2.0...HEAD)
 
+### Added
+
+- **Container images for arm64** — `ghcr.io/datenoio/undatum` runs natively on Apple Silicon and other arm64 machines, in the core and the `-full` variant. Before, `docker run` stopped there with `no matching manifest for linux/arm64`; images up to 2.2.0 still need `--platform linux/amd64`.
+
 ## [2.2.0](https://github.com/datenoio/undatum/compare/v2.1.1...v2.2.0) - 2027-01-02
 
 Upgrading: this release moves to iterabledata 1.3, which corrects values that were read wrong and refuses to write records a format cannot hold.
