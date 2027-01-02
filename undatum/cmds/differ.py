@@ -144,33 +144,46 @@ def _tolerance_signature(value, ignore_case, shape=False):
     return json.dumps(normalize(value), sort_keys=True, default=str)
 
 
-def _first_number(value):
-    """Return the first numeric value, in the same order as _tolerance_signature."""
+def _numbers(value):
+    """Numeric values of a row, in the same order as in _tolerance_signature."""
     if isinstance(value, dict):
-        for key in sorted(value):
-            found = _first_number(value[key])
-            if found is not None:
-                return found
-        return None
+        return [number for key in sorted(value) for number in _numbers(value[key])]
     if isinstance(value, (list, tuple)):
-        for item in value:
-            found = _first_number(item)
-            if found is not None:
-                return found
-        return None
-    return _coerce_numeric(value)
+        return [number for item in value for number in _numbers(item)]
+    numeric = _coerce_numeric(value)
+    return [] if numeric is None else [numeric]
 
 
 def _entry_number(entry):
     return entry[0]
 
 
+def _sort_by_best_number(entries, numeric_tolerance):
+    """Sort ``(numbers, row index)`` entries of one shape by the number that separates them best.
+
+    A number that is the same in every row, such as a year, would make every pair of rows a
+    candidate. Returns its position among the numbers (None without numbers) and the entries
+    as ``(number, row index)``.
+    """
+
+    def distinct(position):
+        values = (numbers[position] for numbers, _ in entries)
+        if numeric_tolerance > 0:
+            values = (value // numeric_tolerance for value in values)
+        return len(set(values))
+
+    position = max(range(len(entries[0][0])), key=distinct, default=None)
+    if position is None:
+        return None, [(0.0, i) for _, i in entries]
+    return position, sorted((numbers[position], i) for numbers, i in entries)
+
+
 def _diff_unordered_with_tolerance(rows1, rows2, numeric_tolerance, ignore_case):
     """Match unordered rows with the same tolerance rules as the ordered diff."""
 
     def group(rows):
-        groups = []
-        index = {}
+        groups: list[list[Any]] = []
+        index: dict[str, int] = {}
         for row in rows:
             signature = _tolerance_signature(row, ignore_case)
             if signature in index:
@@ -185,13 +198,14 @@ def _diff_unordered_with_tolerance(rows1, rows2, numeric_tolerance, ignore_case)
     rem1 = [count for _, count in left]
     rem2 = [count for _, count in right]
 
-    # flow[(i, j)] is the number of rows matched between left group i and right group j.
-    flow = defaultdict(int)
-    reverse = defaultdict(set)
+    # flow[(i, j)] is the number of rows matched between left group i and right group j,
+    # partners[i] the right groups that left group i was matched with.
+    flow: defaultdict[tuple[int, int], int] = defaultdict(int)
+    partners: defaultdict[int, set[int]] = defaultdict(set)
 
     def add(i, j, amount):
         flow[i, j] += amount
-        reverse[j].add(i)
+        partners[i].add(j)
 
     for signature, j in right_index.items():
         i = left_index.get(signature)
@@ -204,35 +218,34 @@ def _diff_unordered_with_tolerance(rows1, rows2, numeric_tolerance, ignore_case)
             add(i, j, amount)
 
     if any(rem1) and any(rem2):
-        by_shape = defaultdict(list)
-        sorted_shapes = set()
+        by_shape: defaultdict[str, list[Any]] = defaultdict(list)
         for i, (row, _) in enumerate(left):
-            number = _first_number(row)
-            if number is not None and not math.isfinite(number):
-                continue
-            by_shape[_tolerance_signature(row, ignore_case, shape=True)].append(
-                (0.0 if number is None else number, i)
-            )
+            numbers = _numbers(row)
+            if all(map(math.isfinite, numbers)):
+                by_shape[_tolerance_signature(row, ignore_case, shape=True)].append((numbers, i))
 
-        candidates = {}
+        sorted_shapes: dict[str, tuple[int | None, list[Any]]] = {}
+        candidates: dict[int, list[int]] = {}
+        # Left groups that no longer lead to an unmatched left row.
+        exhausted: set[int] = set()
 
         def matches(j):
             if j not in candidates:
                 row = right[j][0]
                 shape = _tolerance_signature(row, ignore_case, shape=True)
-                entries = by_shape.get(shape, [])
+                numbers = _numbers(row)
+                if shape not in by_shape or not all(map(math.isfinite, numbers)):
+                    candidates[j] = []
+                    return candidates[j]
                 if shape not in sorted_shapes:
-                    entries.sort()
-                    sorted_shapes.add(shape)
-                number = _first_number(row)
-                if number is not None:
-                    if not math.isfinite(number) or numeric_tolerance < 0:
-                        candidates[j] = []
-                        return candidates[j]
-                    lower = math.nextafter(number - numeric_tolerance, -math.inf)
-                    upper = math.nextafter(number + numeric_tolerance, math.inf)
-                    lo = bisect_left(entries, lower, key=_entry_number)
-                    hi = bisect_right(entries, upper, key=_entry_number)
+                    sorted_shapes[shape] = _sort_by_best_number(by_shape[shape], numeric_tolerance)
+                position, entries = sorted_shapes[shape]
+                if position is not None:
+                    number = numbers[position]
+                    # Wider than the tolerance by the rounding error; _records_equal decides.
+                    reach = numeric_tolerance + 2 * math.ulp(abs(number) + numeric_tolerance)
+                    lo = bisect_left(entries, number - reach, key=_entry_number)
+                    hi = bisect_right(entries, number + reach, key=_entry_number)
                     entries = entries[lo:hi]
                 candidates[j] = [
                     i
@@ -244,8 +257,9 @@ def _diff_unordered_with_tolerance(rows1, rows2, numeric_tolerance, ignore_case)
         # Tolerance is not transitive, so an earlier pairing may need to change.
         for start in range(len(right)):
             while rem2[start] > 0:
-                parent = {(1, start): None}
-                queue = deque([(1, start)])
+                root = (1, start)
+                parent = {root: root}
+                queue = deque([root])
                 end = None
                 while queue and end is None:
                     node = queue.popleft()
@@ -253,31 +267,34 @@ def _diff_unordered_with_tolerance(rows1, rows2, numeric_tolerance, ignore_case)
                     if side == 1:
                         for i in matches(idx):
                             nxt = (0, i)
-                            if nxt not in parent:
+                            if nxt not in parent and i not in exhausted:
                                 parent[nxt] = node
                                 if rem1[i] > 0:
                                     end = nxt
                                     break
                                 queue.append(nxt)
                     else:
-                        for j in reverse[idx]:
+                        for j in partners[idx]:
                             nxt = (1, j)
                             if flow[idx, j] > 0 and nxt not in parent:
                                 parent[nxt] = node
                                 queue.append(nxt)
                 if end is None:
+                    # Every left group reached is fully matched with right groups reached here,
+                    # so later searches need not visit them again.
+                    exhausted.update(idx for side, idx in parent if side == 0)
                     break
 
                 amount = min(rem2[start], rem1[end[1]])
                 node = end
-                while parent[node] is not None:
+                while node != root:
                     prev = parent[node]
                     if node[0] == 1:
                         amount = min(amount, flow[prev[1], node[1]])
                     node = prev
 
                 node = end
-                while parent[node] is not None:
+                while node != root:
                     prev = parent[node]
                     if node[0] == 0:
                         add(node[1], prev[1], amount)
