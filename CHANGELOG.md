@@ -5,7 +5,17 @@ All notable changes to this project will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
-## [Unreleased](https://github.com/datenoio/undatum/compare/v2.1.1...HEAD)
+## [Unreleased](https://github.com/datenoio/undatum/compare/v2.2.0...HEAD)
+
+## [2.2.0](https://github.com/datenoio/undatum/compare/v2.1.1...v2.2.0) - 2027-01-02
+
+Upgrading: this release moves to iterabledata 1.3, which corrects values that were read wrong and refuses to write records a format cannot hold.
+
+- **Check these files** if undatum 2.1.1 or older wrote them:
+  - N-Triples, N-Quads, InfluxDB Line Protocol, KML, GML, LIBSVM, MBOX, LTSV, XYZ and PDB files made from ordinary tables; they can hold empty or broken records.
+  - Anything made from CEF, N-Triples, N-Quads or InfluxDB Line Protocol files; fields could be joined into one and escapes decoded wrongly.
+- **Scripts that can fail:** `convert` to those output formats stops with exit code 1 when the records do not fit. It wrote the file with exit code 0.
+- **Scripts that check for exit code 4:** when the output format cannot hold the records, and when the output is a `.7z` file, the exit code is now 1.
 
 ### Added
 
