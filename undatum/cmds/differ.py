@@ -16,6 +16,7 @@ from ..common.command_utils import (
     iter_command_rows,
 )
 from ..common.s3_iterable import open_path as open_iterable
+from ..io import open_source, require_fields, side_options
 from ..utils import field_values, get_option, normalize_for_json
 
 logger = logging.getLogger(__name__)
@@ -449,6 +450,8 @@ def compare_files(file1: str, file2: str, options: dict[str, Any] | None = None)
     key_field_list = None
     if key_fields:
         key_field_list = [f.strip() for f in key_fields.split(",")]
+        require_fields(open_source(file1, side_options(options, 1)), key_field_list)
+        require_fields(open_source(file2, side_options(options, 2)), key_field_list)
 
     iterableargs1 = get_side_iterable_options(options, 1)
     iterableargs2 = get_side_iterable_options(options, 2)

@@ -21,6 +21,7 @@ from ..common.field_types import quote
 from ..common.path_utils import validate_file_path
 from ..common.progress import wrap_iterable
 from ..common.s3_iterable import open_path as open_iterable
+from ..io import open_source, require_fields, side_options
 from ..ops import write_query, write_rows
 from ..utils import field_values, get_option
 
@@ -199,6 +200,8 @@ class Joiner:
 
         key_field_list = [f.strip() for f in on_fields.split(",")]
         filetype2 = get_option(options, "filetype2")
+        require_fields(open_source(file1, side_options(options, 1)), key_field_list)
+        require_fields(open_source(file2, side_options(options, 2)), key_field_list)
 
         # Check if both files support DuckDB
         detected_engine1 = detect_engine(file1, engine, filetype1, operation="join")

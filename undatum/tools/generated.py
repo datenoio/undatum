@@ -173,7 +173,7 @@ def tool_definitions() -> list[dict[str, Any]]:
 def call_generated(name: str, arguments: dict[str, Any]) -> dict[str, Any]:
     """Run the generated tool ``name`` (arguments already checked by the sandbox)."""
     from ..io import RowSource
-    from ..ops import get_operation, run
+    from ..ops import check_fields, get_operation, run
     from ..utils import normalize_for_json
 
     try:
@@ -234,6 +234,7 @@ def call_generated(name: str, arguments: dict[str, Any]) -> dict[str, Any]:
                 )
             count = run(op, cfg, source, output_path)
             return tool_success({"output_path": output_path, "records": count})
+        check_fields([(op, cfg)], source)
         rows = list(itertools.islice(op.apply(source, cfg), limit + 1))
         records = [normalize_for_json(r) if isinstance(r, dict) else r for r in rows[:limit]]
         return tool_success(

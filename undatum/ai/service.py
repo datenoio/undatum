@@ -2,7 +2,8 @@
 
 The same provider stack serves ``undatum ai ...`` and ``--autodoc`` on ``analyze``,
 ``schema``, ``doc`` and ``package``. Sample records sent to a remote provider are masked
-for likely PII (column-name heuristics of ``iterable.ai``) unless masking is turned off;
+for likely PII (column-name heuristics of ``iterable.ai``, also inside nested objects) unless
+masking is turned off;
 local providers (Ollama, LM Studio) receive them unmasked unless masking is turned on.
 """
 
@@ -15,12 +16,13 @@ import logging
 import os
 import re
 import socket
-from collections.abc import Callable
+from collections.abc import Callable, Sequence
 from dataclasses import dataclass, field
 from typing import Any, TypeVar
 from urllib.parse import urlparse
 
 from .base import AIAPIError, AIConfigurationError
+from .redaction import PromptRedactor
 
 # Provider names accepted by iterable.ai (plus aliases).
 PROVIDERS = (
@@ -103,6 +105,32 @@ def _extract_json(text: str) -> dict[str, Any]:
     return value
 
 
+def _sample_table(data: str | Sequence[Any]) -> tuple[list[Any], list[list[Any]]]:
+    """Return the header and the rows of a sample (see :meth:`AIService.prepare_sample`)."""
+    rows: list[Any]
+    if isinstance(data, str):
+        try:
+            rows = [json.loads(line) for line in data.splitlines() if line.strip()]
+        except ValueError:
+            rows = []
+        if not rows or not all(isinstance(row, dict) for row in rows):
+            rows = list(csv.reader(io.StringIO(data)))
+    else:
+        rows = list(data)
+    if any(isinstance(row, dict) for row in rows):
+        records = [row if isinstance(row, dict) else {"value": row} for row in rows]
+        header = list(dict.fromkeys(key for record in records for key in record))
+        return header, [[record.get(key) for key in header] for record in records]
+    table = [list(row) if isinstance(row, list | tuple) else [row] for row in rows]
+    return (table[0], table[1:]) if table else ([], [])
+
+
+def _cell(value: Any) -> Any:
+    if isinstance(value, dict | list | tuple):
+        return json.dumps(value, ensure_ascii=False, default=str)
+    return value
+
+
 @dataclass
 class AIService:
     """One configured provider of ``iterable.ai``.
@@ -115,6 +143,7 @@ class AIService:
         timeout: Request timeout in seconds (where the provider supports it).
         mask_samples: Mask likely PII in sample rows; ``None`` masks for remote
             providers only.
+        pii_fields: Fields to mask besides those whose name looks like personal data.
         fail_soft: After the first failed request, warn once and return empty results
             (``--autodoc`` keeps producing the report without AI content).
     """
@@ -126,6 +155,7 @@ class AIService:
     timeout: int = 30
     mask_samples: bool | None = None
     fail_soft: bool = False
+    pii_fields: Sequence[str] = ()
     _client: Any = field(default=None, repr=False)
     _failed: bool = field(default=False, repr=False)
 
@@ -184,19 +214,26 @@ class AIService:
         except Exception as exc:  # noqa: BLE001 - network and provider errors
             raise AIAPIError(f"{self.provider} request failed: {exc}") from exc
 
-    def prepare_sample(self, data: str) -> str:
-        """Mask (when enabled) and truncate a CSV sample before it is sent."""
-        if self.masks_samples and data.strip():
-            from iterable.ai.context import redact_for_llm
+    def prepare_sample(self, data: str | Sequence[Any]) -> str:
+        """Mask (when enabled) and truncate a sample before it is sent.
 
-            reader = csv.DictReader(io.StringIO(data))
-            rows = redact_for_llm(list(reader))
-            if reader.fieldnames:
-                out = io.StringIO()
-                writer = csv.DictWriter(out, fieldnames=reader.fieldnames, lineterminator="\n")
-                writer.writeheader()
-                writer.writerows(rows)
-                data = out.getvalue()
+        Args:
+            data: Records, rows whose first one is the header, or the text of a CSV or JSON
+                Lines file.
+
+        Returns:
+            CSV text; nested values are JSON in their cell.
+        """
+        if self.masks_samples or not isinstance(data, str):
+            header, rows = _sample_table(data)
+            if self.masks_samples:
+                rows = PromptRedactor(self.pii_fields).table(header, rows)
+            out = io.StringIO()
+            writer = csv.writer(out, lineterminator="\n")
+            if header:
+                writer.writerow(header)
+            writer.writerows([_cell(value) for value in row] for row in rows)
+            data = out.getvalue()
         if len(data) > MAX_SAMPLE_CHARS:
             data = data[:MAX_SAMPLE_CHARS] + "\n... (truncated)"
         return data
@@ -224,11 +261,11 @@ class AIService:
         answer = _extract_json(self._generate(_fields_prompt(list(fields), language)))
         return {name: str(answer[name]) for name in fields if answer.get(name) is not None}
 
-    def get_description(self, data: str, language: str = "English") -> str:
-        """A short description of a dataset from a CSV sample."""
+    def get_description(self, data: str | Sequence[Any], language: str = "English") -> str:
+        """A short description of a dataset from a sample (see :meth:`prepare_sample`)."""
         return self._soft(lambda: self._description(data, language), "")
 
-    def _description(self, data: str, language: str) -> str:
+    def _description(self, data: str | Sequence[Any], language: str) -> str:
         text = self._generate(_description_prompt(self.prepare_sample(data), language))
         try:
             return str(_extract_json(text).get("description") or "").strip() or text.strip()
@@ -236,12 +273,14 @@ class AIService:
             return text.strip()
 
     def get_structured_metadata(
-        self, data: str, fields: list[str], language: str = "English"
+        self, data: str | Sequence[Any], fields: list[str], language: str = "English"
     ) -> dict[str, Any]:
         """Title, keywords, coverage, theme, ... as a dict."""
         return self._soft(lambda: self._structured_metadata(data, fields, language), {})
 
-    def _structured_metadata(self, data: str, fields: list[str], language: str) -> dict[str, Any]:
+    def _structured_metadata(
+        self, data: str | Sequence[Any], fields: list[str], language: str
+    ) -> dict[str, Any]:
         return _extract_json(
             self._generate(_metadata_prompt(self.prepare_sample(data), list(fields), language))
         )

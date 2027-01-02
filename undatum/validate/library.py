@@ -237,7 +237,8 @@ ALIASES = {"common.email": "email", "common.url": "url"}
 
 # Rule-file keys that are checks rather than formats, for --list-rules.
 KEY_RULES: dict[str, str] = {
-    "required": "true: the field must be present and not empty (not_null)",
+    "required": "true: the field must be present and not empty (not_null); "
+    "false: the data may lack the field",
     "unique": "true: no value may repeat across the file",
     "min / max": "numeric range (inclusive)",
     "min_length / max_length": "text length range",

@@ -1,7 +1,13 @@
 import json
 from pathlib import Path
 
+import pytest
+from typer.testing import CliRunner
+
+from undatum.cmds import doc as doc_module
 from undatum.cmds.doc import Documenter
+from undatum.common.errors import DependencyError, UndatumError
+from undatum.core import app
 
 
 def test_doc_json_output(tmp_path):
@@ -73,7 +79,77 @@ def test_doc_markdown_output(tmp_path):
     assert "  - coordinates_present: No" in content
 
 
-def test_doc_semantic_types_options(tmp_path):
+@pytest.fixture
+def personal_data(tmp_path):
+    path = tmp_path / "people.csv"
+    path.write_text("id,email\n1,ann@example.com\n2,bob@example.com\n", encoding="utf8")
+    return str(path)
+
+
+def _scan(monkeypatch, entries, installed=True):
+    monkeypatch.setattr(doc_module, "_run_metacrafter_scan", lambda filename: entries)
+    monkeypatch.setattr("shutil.which", lambda name: name if installed else None)
+
+
+@pytest.mark.parametrize("extra", [[], ["--pii-detect"]])
+@pytest.mark.parametrize("outtype", ["markdown", "json", "yaml", "text"])
+def test_doc_masks_the_samples(personal_data, monkeypatch, extra, outtype):
+    _scan(monkeypatch, [{"key": "email", "tags": ["pii"]}])
+    result = CliRunner().invoke(
+        app, ["doc", personal_data, "--pii-mask-samples", "-O", outtype, *extra]
+    )
+    assert result.exit_code == 0, result.output
+    assert "***" in result.output and "example.com" not in result.output
+
+
+@pytest.mark.parametrize("extra", [[], ["--pii-detect"]])
+def test_doc_stops_when_metacrafter_is_missing(personal_data, tmp_path, monkeypatch, extra):
+    """A warning and a report with the values readable was the result before."""
+    _scan(monkeypatch, None, installed=False)
+    monkeypatch.setattr(doc_module, "analyze", lambda *args, **kwargs: pytest.fail("too late"))
+    output = tmp_path / "doc.md"
+    result = CliRunner().invoke(
+        app, ["doc", personal_data, "--pii-mask-samples", "--output", str(output), *extra]
+    )
+    assert isinstance(result.exception, DependencyError)
+    assert result.exception.exit_code == 2
+    assert not output.exists() and "example.com" not in result.output
+
+
+def test_doc_stops_when_the_scan_fails(personal_data, tmp_path, monkeypatch):
+    _scan(monkeypatch, None)
+    output = tmp_path / "doc.md"
+    result = CliRunner().invoke(
+        app, ["doc", personal_data, "--pii-mask-samples", "--output", str(output)]
+    )
+    assert isinstance(result.exception, UndatumError)
+    assert "could not scan" in str(result.exception)
+    assert not output.exists() and "example.com" not in result.output
+
+
+def test_doc_masks_nothing_when_nothing_is_personal(personal_data, monkeypatch):
+    _scan(monkeypatch, [])
+    result = CliRunner().invoke(app, ["doc", personal_data, "--pii-mask-samples"])
+    assert result.exit_code == 0 and "ann@example.com" in result.output
+
+
+def test_doc_without_samples_needs_no_scan(personal_data, monkeypatch):
+    _scan(monkeypatch, None, installed=False)
+    result = CliRunner().invoke(
+        app, ["doc", personal_data, "--pii-mask-samples", "--sample-size", "0"]
+    )
+    assert result.exit_code == 0, result.output
+    assert "example.com" not in result.output
+
+
+def test_doc_pii_detect_alone_still_reports(personal_data, monkeypatch):
+    _scan(monkeypatch, None, installed=False)
+    result = CliRunner().invoke(app, ["doc", personal_data, "--pii-detect"])
+    assert result.exit_code == 0, result.output
+
+
+def test_doc_semantic_types_options(tmp_path, monkeypatch):
+    _scan(monkeypatch, [{"key": "name", "tags": ["pii"]}])
     input_file = Path(__file__).parent / "fixtures" / "2cols6rows.csv"
     output_file = tmp_path / "doc.json"
 

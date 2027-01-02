@@ -59,6 +59,12 @@ Foundation tools (from iterabledata) plus undatum extras. `undatum mcp tools` pr
 | `sniff_file` | no | `undatum.sniff/1`: format, compression, encoding, delimiter, fields, count |
 | `diff_files` | no | `undatum.diff/1`; `key`, `ignore_order`, `summary_only`, `limit` per list |
 
+`generate_documentation`, `suggest_transform` and `analyze_dataset` with `autodoc` send a part of
+the file to an AI provider. For a remote provider, values in columns named like personal data
+(`email`, `phone`, ...) are `***` in that request, as in
+[`ai doc`](/integrations/ai#what-is-sent-and-pii-masking). What a tool returns to the agent is not
+masked: `read_sample` has the option `redact`, and the operation tools return the real values.
+
 The four informational tools return the same documents as the CLI's `--json` output (see
 [JSON output](/commands/json-output)), so a script and an agent read identical results.
 

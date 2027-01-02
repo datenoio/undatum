@@ -38,6 +38,14 @@ MESSY = {
 }
 
 
+# First fields that a comma-separated option cannot name: a comma in the name, or spaces around
+# it where the command strips the names it is given.
+UNNAMEABLE = {
+    *(("quoted_name", command) for command in ("select", "sort", "frequency", "uniq")),
+    *(("padded_names", command) for command in ("select", "sort")),
+}
+
+
 def _write(tmp_path, text, name="data.csv"):
     path = tmp_path / name
     path.write_bytes(text.encode("utf8"))
@@ -153,6 +161,11 @@ def test_engines_agree(tmp_path, name, command):
     path = _write(tmp_path, MESSY[name])
     header = read_csv_header(path, ",") or ["a"]
     args = [arg.replace("{first}", header[0]) for arg in command]
+    if (name, command[0]) in UNNAMEABLE:
+        for engine in ("python", "auto"):
+            result = runner.invoke(app, [args[0], "-e", engine, path, *args[1:]])
+            assert result.exit_code == 1 and "not found" in str(result.exception)
+        return
     outputs = {
         engine: _cli(args[0], "-e", engine, path, *args[1:]) for engine in ("python", "auto")
     }

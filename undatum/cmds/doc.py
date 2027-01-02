@@ -1,7 +1,5 @@
 """Dataset documentation command module."""
 
-import csv
-import io
 import json
 import logging
 import os
@@ -13,7 +11,9 @@ import yaml
 from iterable.helpers.detect import detect_file_type
 
 from ..ai import get_ai_service, get_structured_metadata
+from ..ai.redaction import pii_field_names, require_pii_scan
 from ..common.command_utils import get_iterable_options, iter_command_rows
+from ..common.format_names import codec_id
 from ..common.s3_iterable import open_path as open_iterable
 from ..common.schema_utils import duckdb_decompose
 from ..common.tables import format_table
@@ -97,22 +97,17 @@ def _guess_data_theme(field_names: list[str], keywords: list[str]) -> dict[str, 
     return classify_data_theme(field_names, keywords)
 
 
-def _build_sample_csv(samples: list[Any], field_names: list[str]) -> str:
+def _sample_rows(samples: list[Any], field_names: list[str]) -> list[list[Any]]:
+    """Return the field names and the sample values for an AI prompt."""
     if not samples:
-        return ""
-    buffer = io.StringIO()
-    writer = csv.writer(buffer)
-    if field_names:
-        writer.writerow(field_names)
+        return []
+    rows: list[list[Any]] = [field_names]
     for sample in samples[:50]:
         if isinstance(sample, dict):
-            row = [sample.get(name) for name in field_names]
-        elif isinstance(sample, list):
-            row = sample
+            rows.append([sample.get(name) for name in field_names])
         else:
-            row = [sample]
-        writer.writerow(row)
-    return buffer.getvalue()
+            rows.append(sample if isinstance(sample, list) else [sample])
+    return rows
 
 
 def _merge_ai_metadata(metadata: dict[str, Any], ai_metadata: dict[str, Any]) -> None:
@@ -155,6 +150,12 @@ def _run_metacrafter_scan(filename: str) -> list[dict[str, Any]] | None:
     from iterable.ai.semantic import run_metacrafter_scan as _scan
 
     return _scan(filename)
+
+
+def _sample_size(options: dict[str, Any]) -> int:
+    """How many sample records the report shows."""
+    size = get_option(options, "sample_size")
+    return 10 if size is None else size
 
 
 def _apply_semantic_types(report, metacrafter_entries: list[dict[str, Any]]) -> dict[str, Any]:
@@ -251,9 +252,7 @@ def _build_stats(
 
 def _build_samples(fromfile: str, options: dict[str, Any]) -> list[Any]:
     """Collect a bounded sample of records from the dataset."""
-    sample_size = get_option(options, "sample_size")
-    if sample_size is None:
-        sample_size = 10
+    sample_size = _sample_size(options)
     if sample_size <= 0:
         return []
     iterableargs = get_iterable_options(options)
@@ -599,10 +598,45 @@ class Documenter:
         pass
 
     def document(self, fromfile: str, options: dict[str, Any] | None = None) -> None:
-        """Generate dataset documentation in multiple formats."""
+        """Generate dataset documentation in multiple formats.
+
+        Args:
+            fromfile: Input file.
+            options: ``format``, ``output``, ``sample_size``, ``semantic_types``,
+                ``pii_detect``, ``pii_mask_samples``, the AI options and reader options.
+
+        Raises:
+            DependencyError: If samples are to be masked and metacrafter is not installed.
+            UndatumError: If samples are to be masked and metacrafter cannot scan the file.
+        """
         if options is None:
             options = {}
         logger.debug("doc: start processing %s", fromfile)
+
+        # Without sample records there is nothing to mask. The AI request has its own.
+        autodoc = bool(options.get("autodoc"))
+        mask_samples = bool(options.get("pii_mask_samples")) and (
+            _sample_size(options) > 0 or autodoc
+        )
+        scan = mask_samples or options.get("semantic_types") or options.get("pii_detect")
+        entries = None
+        if scan:
+            logger.debug("doc: running metacrafter scan")
+            entries = _run_metacrafter_scan(fromfile)
+            if mask_samples:
+                require_pii_scan(
+                    fromfile,
+                    entries,
+                    otherwise="Use --sample-size 0 to leave the samples out"
+                    + (", without --autodoc" if autodoc else ""),
+                )
+        if autodoc and entries:
+            # The analysis and the metadata request mask these fields too.
+            found = pii_field_names(entries)
+            options = {
+                **options,
+                "ai_config": {**(options.get("ai_config") or {}), "pii_fields": found},
+            }
 
         outtype = _normalize_outtype(get_option(options, "format") or "markdown")
         output_file = get_option(options, "output")
@@ -616,8 +650,7 @@ class Documenter:
             ftype = detect_file_type(fromfile)
             if ftype["success"]:
                 filetype = ftype["datatype"].id()
-                if ftype["codec"] is not None:
-                    compression = ftype["codec"].id()
+                compression = codec_id(ftype["codec"], fromfile) or compression
         logger.debug("doc: input type=%s compression=%s", filetype, compression)
 
         encoding = get_option(options, "encoding")
@@ -686,10 +719,10 @@ class Documenter:
                 logger.debug("doc: generating AI metadata")
                 ai_config = options.get("ai_config") or {}
                 ai_service = get_ai_service(provider=options.get("ai_provider"), config=ai_config)
-                sample_csv = _build_sample_csv(samples, field_names)
-                if sample_csv:
+                sample_rows = _sample_rows(samples, field_names)
+                if sample_rows:
                     ai_metadata = get_structured_metadata(
-                        sample_csv,
+                        sample_rows,
                         field_names,
                         language=options.get("lang", "English"),
                         ai_service=ai_service,
@@ -704,14 +737,12 @@ class Documenter:
                             ai_metadata["data_theme"] = None
                     _merge_ai_metadata(metadata, ai_metadata)
                 else:
-                    logger.debug("doc: AI metadata skipped (no sample CSV)")
+                    logger.debug("doc: AI metadata skipped (no sample records)")
             except Exception as exc:
                 logger.warning("doc: failed to generate AI metadata: %s", exc)
 
         pii_fields = []
-        if options.get("semantic_types") or options.get("pii_detect"):
-            logger.debug("doc: running metacrafter scan")
-            entries = _run_metacrafter_scan(fromfile)
+        if scan:
             if entries:
                 pii_fields = _apply_semantic_types(report, entries).get("pii_fields", [])
                 logger.debug(
@@ -722,7 +753,7 @@ class Documenter:
                 for table in report.tables or []:
                     for field in table.fields or []:
                         field.semantic_types = []
-        if options.get("pii_mask_samples") and pii_fields:
+        if mask_samples and pii_fields:
             logger.debug("doc: masking samples for PII fields")
             samples = _mask_samples(samples, field_names, pii_fields)
 

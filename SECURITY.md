@@ -6,8 +6,8 @@ Security fixes are released for the latest minor version only.
 
 | Version | Supported |
 |---------|-----------|
-| 1.7.x   | Yes       |
-| < 1.7   | No        |
+| 2.1.x   | Yes       |
+| < 2.1   | No        |
 
 ## Reporting a vulnerability
 
@@ -46,7 +46,7 @@ Advisories that a version update alone does not resolve, reviewed on 2026-12-31.
 
 undatum 2.0.1 and older install orjson and pass it records from input files. No orjson release
 fixes its advisories ([Trail of Bits write-up](https://blog.trailofbits.com/2026/12/10/unpatched-critical-vulnerabilities-in-orjson)),
-so undatum now uses Python's `json` module instead. Upgrade when the release after 2.0.1 is out.
+so undatum 2.1.0 and newer use Python's `json` module instead. Upgrade to the latest 2.1 release.
 
 | Advisory | Problem | undatum 2.0.1 and older |
 |----------|---------|---------|

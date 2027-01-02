@@ -34,7 +34,7 @@ from ..common.writer import (
     emit_records,
     resolve_output_format,
 )
-from ..io import RowSource
+from ..io import RowSource, require_fields
 from ..ops import write_rows
 from ..utils import (
     dict_generator,
@@ -387,6 +387,7 @@ class Selector:
         fields = options["fields"].split(",")
         filter_expr = get_option(options, "filter")
         source = RowSource(fromfile, options)
+        require_fields(source, fields)
         detected_engine = detect_engine(fromfile, engine, filetype, operation="uniq")
         detected_engine = force_iterable_if_table(options, detected_engine)
         detected_engine = engine_for_arrow(detected_engine, engine, source)
@@ -477,6 +478,7 @@ class Selector:
         fields = options["fields"].split(",")
         filter_expr = get_option(options, "filter")
         source = RowSource(fromfile, options)
+        require_fields(source, fields)
         detected_engine = detect_engine(fromfile, engine, filetype, operation="frequency")
         detected_engine = force_iterable_if_table(options, detected_engine)
         detected_engine = engine_for_arrow(detected_engine, engine, source)

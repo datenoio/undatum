@@ -171,7 +171,7 @@ undatum validate data.csv --rules rules.yml --threads 4
 undatum stats data.csv --engine python --threads 4
 
 # External merge sort / disk-backed dedup
-undatum sort data.jsonl --by ts --low-memory --output sorted.jsonl
+undatum sort data.jsonl --by created_at --low-memory --output sorted.jsonl
 undatum dedup data.jsonl --key-fields id --low-memory --output unique.jsonl
 ```
 

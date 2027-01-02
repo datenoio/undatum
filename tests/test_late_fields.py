@@ -394,7 +394,7 @@ GROWING[30] = {"y": "new", "b": "x", "z": 2, "n": 30, "a": None}
 ROW_COMMANDS = {
     "convert": ["convert", "{in}", "{out}", "--batch-size", "10"],
     "threads": ["convert", "{in}", "{out}", "--batch-size", "10", "--threads", "2"],
-    "rename": ["rename", "{in}", "--map", "q:w", "--output", "{out}"],
+    "rename": ["rename", "{in}", "--pattern", "^q$", "--replacement", "w", "--output", "{out}"],
     "fill": ["fill", "{in}", "--fields", "b", "--value", "", "--output", "{out}"],
     "head": ["head", "{in}", "--limit", "40", "--output", "{out}"],
     "dedup": ["dedup", "{in}", "--key-fields", "n", "--output", "{out}"],

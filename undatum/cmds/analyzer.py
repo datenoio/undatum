@@ -8,7 +8,6 @@ for key tracking), but further optimizations may be possible for very large data
 """
 
 import csv
-import io
 import json
 import logging
 import os
@@ -35,7 +34,7 @@ from ..common.command_utils import (
 from ..common.duckdb_config import duckdb_connection
 from ..common.engine_selector import detect_file_type, is_format_supported_by_duckdb
 from ..common.errors import UndatumError, ValidationError, cli_guidance
-from ..common.format_names import format_from_name
+from ..common.format_names import codec_id, format_from_name
 from ..common.json_layout import needs_python_reader
 from ..common.schema_utils import duckdb_decompose
 from ..common.tables import format_table
@@ -255,14 +254,10 @@ def _field_from_column(column: list, include_stats: bool = True) -> FieldSchema:
     return field
 
 
-def _duckdb_sample_as_csv(conn, query_str: str, limit: int = MAX_SAMPLE_SIZE) -> str:
-    """Run a DuckDB query and return sample rows as CSV text with column headers."""
+def _duckdb_sample(conn, query_str: str, limit: int = MAX_SAMPLE_SIZE) -> list:
+    """Run a DuckDB query and return the column names and the sample rows."""
     result = conn.execute(query_str)
-    f = io.StringIO()
-    writer = csv.writer(f, lineterminator="\n")
-    writer.writerow([column[0] for column in result.description])
-    writer.writerows(result.fetchmany(limit))
-    return f.getvalue()
+    return [[column[0] for column in result.description], *result.fetchmany(limit)]
 
 
 def _objects_are_dict_records(objects: list) -> bool:
@@ -309,15 +304,9 @@ def table_from_objects(
         return table
 
     if autodoc:
-        sample = objects[:MAX_SAMPLE_SIZE]
-        f = io.StringIO()
-        if _objects_are_dict_records(sample):
-            for row in sample:
-                f.write(json.dumps(row, ensure_ascii=False) + "\n")
-        else:
-            writer = csv.writer(f)
-            writer.writerows(sample)
-        table.description = get_description(f.getvalue(), language=lang, ai_service=ai_service)
+        table.description = get_description(
+            objects[:MAX_SAMPLE_SIZE], language=lang, ai_service=ai_service
+        )
 
     if use_pandas or _objects_are_dict_records(objects):
         if use_pandas:
@@ -488,10 +477,7 @@ def analyze(
             ftype = detect_file_type(filename)
             if ftype["success"]:
                 filetype = ftype["datatype"].id()
-                if ftype["codec"] is not None:
-                    # iterabledata 1.2's 7z codec has no id()
-                    codec_id = getattr(ftype["codec"], "id", None)
-                    compression = codec_id() if codec_id else fileext
+                compression = codec_id(ftype["codec"], filename) or compression
     if filetype is None and fileext == "docx":
         filetype = "docx"
     if filetype is None:
@@ -611,7 +597,7 @@ def analyze(
                     query_str = f"select * from '{escaped}' limit {MAX_SAMPLE_SIZE}"
                 if autodoc:
                     table.description = get_description(
-                        _duckdb_sample_as_csv(conn, query_str),
+                        _duckdb_sample(conn, query_str),
                         language=lang,
                         ai_service=ai_service,
                     )

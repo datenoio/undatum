@@ -9,7 +9,7 @@ import os
 # it when it is installed: by another package, or left over from an older undatum.
 os.environ.setdefault("ITERABLEDATA_JSON_BACKEND", "stdlib")
 
-__version__ = "2.0.1"
+__version__ = "2.1.1"
 __author__ = "Ivan Begtin"
 __licence__ = "MIT"
 

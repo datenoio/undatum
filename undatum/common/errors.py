@@ -368,6 +368,19 @@ def cli_guidance(message: str) -> str:
     return _PYTHON_HINT.sub(option, message)
 
 
+def _is_rejected_data(error: BaseException) -> bool:
+    """Whether iterabledata refused to write the records, because the format cannot hold them.
+
+    Its ``WriteError`` also wraps other failures, such as a full disk; those have another cause.
+    The package is not imported here, because commands that run in DuckDB do without it.
+    """
+    exceptions = sys.modules.get("iterable.exceptions")
+    if exceptions is None or not isinstance(error, exceptions.WriteError):
+        return False
+    cause = error.__cause__
+    return cause is None or isinstance(cause, (exceptions.WriteError, ValueError))
+
+
 def format_error_message(error: Exception, verbose: bool = False) -> str:
     """Format an exception into a user-friendly error message.
 
@@ -400,6 +413,8 @@ def format_error_message(error: Exception, verbose: bool = False) -> str:
         return f"Missing dependency: {error_msg}"
     elif isinstance(error, TypeError):
         return f"Type error: {error_msg}"
+    elif _is_rejected_data(error) and not verbose:
+        return f"Cannot write the output: {error_msg}"
     elif verbose:
         import traceback
 
@@ -425,7 +440,7 @@ def error_code(error: BaseException) -> str:
         return "permission_denied"
     if isinstance(error, ImportError):
         return "dependency_missing"
-    if isinstance(error, (ValueError, KeyError)):
+    if isinstance(error, (ValueError, KeyError)) or _is_rejected_data(error):
         return "invalid_value"
     return "internal_error"
 
@@ -456,6 +471,8 @@ def exit_code_for(error: BaseException) -> int:
     if isinstance(error, ImportError):
         return 2  # Missing optional dependency (same as DependencyError)
     if isinstance(error, (builtins.FileNotFoundError, ValueError, KeyError)):
+        return 1  # User error
+    if _is_rejected_data(error):
         return 1  # User error
     if isinstance(error, builtins.PermissionError):
         return 3  # System error

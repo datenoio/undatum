@@ -5,7 +5,58 @@ All notable changes to this project will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
-## [Unreleased](https://github.com/datenoio/undatum/compare/v2.0.1...HEAD)
+## [Unreleased](https://github.com/datenoio/undatum/compare/v2.1.1...HEAD)
+
+### Added
+
+- **iterabledata 1.3** — `iterabledata>=1.3.0,<1.4` and, to read `.7z`, `py7zr>=1.0`. Its fixes reach undatum:
+  - `.7z` files can be read, `.zip` files written, and `.xlsx` and `.ods` read and written with compression (`.xlsx.gz`). Writing `.7z` stops with an error that says so. Of an archive with several files undatum reads the first one, and a warning now names the others.
+  - **Values read from CEF, N-Triples, N-Quads and InfluxDB Line Protocol files can differ:** the CEF extension `src=10.0.0.1 dst=2.1.2.2` was read as one field, and escapes were decoded wrongly.
+  - `convert` of records that do not fit N-Triples, N-Quads, InfluxDB Line Protocol, KML, GML, LIBSVM, MBOX, LTSV, XYZ or PDB stops with exit code 1 and writes nothing. It wrote empty or broken records with exit code 0. **Files that earlier versions wrote in these formats from ordinary tables are worth checking.**
+
+### Fixed
+
+- **Records that the output format cannot hold are a user error** — the message starts with `Cannot write the output` and the exit code is 1, instead of `Internal error (WriteError)` and 4.
+- **`.bz2` and `.7z` files of less common formats** — `head data.ltsv.bz2` and other commands stopped with `type object 'BZIP2Codec' has no attribute 'id'`.
+
+## [2.1.1](https://github.com/datenoio/undatum/compare/v2.1.0...v2.1.1) - 2027-01-01
+
+Upgrading: this release stops personal data from being written or sent where masking was expected. Commands now fail on field names the data does not have.
+
+- **Check these files** if undatum 2.1.0 or older wrote them; they can hold values that were meant to be masked:
+  - output of `mask` when a field name was misspelled;
+  - output of `mask --flatten-nested` without `--no-keep-nested-parents`;
+  - `doc --pii-mask-samples` reports made without `metacrafter` or without `--pii-detect`.
+- **Also check** output of `dedup` when a key field was misspelled (records can be missing) and results of `validate` when a rule named a misspelled field (records passed without the check).
+- **Requests to remote AI providers** from `ai doc`, `ai suggest`, `--autodoc` and the agent tools could hold real values of columns such as `email` and `phone`. They are masked now. Columns whose names do not show that they are personal are still sent; `ai doc --pii-detect` and `doc --autodoc --pii-detect` mask those that `metacrafter` finds.
+- **Scripts that can fail:** a command or a validation rule that names a field the data does not have stops with exit code 1. The first entry below lists the cases.
+
+### Fixed
+
+- **A misspelled field name stops the command** — `undatum mask people.csv --fields emial` wrote the e-mail addresses readable with exit code 0, `dedup --key-fields nope` kept one record of the file, `diff --key nope` compared one record with one, and `validate` passed every record when a rule without `required` named a field the data does not have. **Files that `mask` and `dedup` of earlier versions wrote are only right if every field name was: check them.** These commands and `select`, `sort`, `fill`, `rename`, `replace`, `search`, `explode`, `join`, `exclude`, `uniq`, `frequency`, `table`, `plot`, `convert --columns`, the SDK methods and the agent tools now stop with exit code 1 before they write anything and suggest the closest name. Optional JSON fields are fine as long as one record has them ([what counts as a field](https://datenoio.github.io/undatum/commands/shared-options#field-names)). What changes for scripts:
+  - `select` and the other commands fail when a JSON Lines file has no record with the field; they used to write empty columns.
+  - `fill --fields new --value x` no longer adds a column; `enum --field new --type constant --value x` does.
+  - A validation rule for a field the data may lack needs `required: false`.
+  - `mask`, `fill`, `rename`, `replace`, `search`, `explode`, `table` and `plot` refuse a path into an object (`--fields user.email`), which they ignored, and name the options to use: `--flatten-nested --no-keep-nested-parents`.
+- **`mask --flatten-nested` masks every copy of a value** — `undatum mask users.jsonl --fields user.email --flatten-nested` masked the field `user.email` but left the address readable in the object `user`, which stays in the record, and `--fields user` left it readable in `user.email`. **Files that earlier versions wrote with `--flatten-nested` and without `--no-keep-nested-parents` contain the values: run the command again.** The SDK method `mask()` and the agent tool do the same for records that hold such copies.
+- **`ai doc` masks personal data in the whole prompt** — only the sample rows were masked for a remote provider. The schema in the same prompt had example values of every column, and the statistics its most frequent values, so e-mail addresses and phone numbers were sent, as were values inside nested objects. All of them are now `***`, by the same rule (column names such as `email` and `phone`), also for `openai-compatible`, which got no masking. `--pii-detect` and `--pii-mask-samples`, which had no effect, now also mask the fields `metacrafter` finds, the second for local providers too; without `metacrafter` they stop the command before it sends anything (exit code 2).
+- **`ai suggest` and `--autodoc` mask personal data they still sent** — `ai suggest` put example values of every column into the prompt, and `analyze --autodoc` and `doc --autodoc` sent a sample without masking when the Python engine read the file (`--engine python`, `--flatten-nested`, Excel and other formats DuckDB does not read). Values inside nested objects were sent by all of them and by `package create --autodoc`. They are now `***` for remote providers, by the same rule as in `ai doc`. `doc --autodoc` also masks the fields `metacrafter` finds in what it sends, and `doc --autodoc --pii-mask-samples --sample-size 0` needs the scan, because the request has samples of its own. Samples are always sent as CSV with nested values as JSON.
+- **Agent tools mask personal data they send to an AI provider** — `generate_documentation`, `suggest_transform` and `analyze_dataset` with `autodoc`, in `undatum.tools`, LangChain and the MCP server, sent example values of every column and values inside nested objects, and listed words of the sample rows (parts of e-mail addresses, whole phone numbers) as keywords. They now follow the rules of `ai doc`. What the tools return is not masked.
+- **The `suggest_transform` tool works in agents** — in LangChain and the MCP server every call failed with "missing 1 required positional argument: 'path'".
+- **`doc --pii-mask-samples` never writes unmasked samples** — without the `metacrafter` program, or without `--pii-detect`, the report had the personal data in its samples and only a warning on stderr. The option now runs the scan by itself, before the analysis and any request to an AI provider, and `doc` stops without a report when `metacrafter` is not installed (exit code 2) or cannot scan the file (exit code 1). `--sample-size 0` writes a report without samples.
+
+## [2.1.0](https://github.com/datenoio/undatum/compare/v2.0.1...v2.1.0) - 2027-01-01
+
+Upgrading: this release corrects results that were wrong without an error, so some commands now print or write something else.
+
+- **Make these files again** if undatum 2.0.0 or 2.0.1 wrote them: output from CSV or TSV files with one column and CRLF line ends (it holds empty records). Also check output that 2.0.1 or older made from JSON and JSON Lines files with more than 20,480 records or with date-like strings (values could be lost or changed), and Parquet and Arrow files that the Python engine wrote from records with different fields (fields could be missing).
+- **Security:** undatum no longer uses orjson. `pip install -U undatum "pyarrow>=26.0.1"` also replaces a pyarrow with a critical vulnerability, and `pip uninstall orjson` removes the package if nothing else needs it. `SECURITY.md` has the details.
+- **Scripts and checks that can see a difference:**
+  - `analyze` and `schema` stop with exit code 1 at a file they cannot read; they printed an empty report with exit code 0.
+  - `stats`, `quality`, `schema-drift` and `diff --schema` report text in ORC, Arrow, Avro, BSON and Excel files as text, also when it looks like a number or a date.
+  - `join` in DuckDB writes the key fields once, and a differing value of a field in both files to `<field>_2`.
+  - A JSON object over several lines on standard input gives the records inside it; `--format-in jsonl` keeps it whole.
+- **Slower where the old result could be wrong** (1M JSON Lines records, 2.0.1 and 2.1.0): `schema` 0.4 s and 1.1 s, `sql` 0.3 s and 0.7 s, `analyze` 0.9 s and 1.4 s. When records lack some of the keys, JSON Lines output comes from the Python engine: `rename` 2.3 s and 4.3 s, `select --where` 1.7 s and 4.1 s, `sort` 2.2 s and 11 s; 2.0.1 wrote the missing keys as null. CSV and Parquet output of such files stays in DuckDB (`sort` 0.5 s). With the same keys in every record these commands are faster than before: `rename` 1.3 s instead of 2.1 s, `select --where` 1.2 s instead of 1.7 s, `sort` 0.5 s instead of 1.9 s.
 
 ### Added
 

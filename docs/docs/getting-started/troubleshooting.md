@@ -151,15 +151,18 @@ undatum select data.csv --fields name,email
 
 **Error:**
 ```
-Error: Invalid parameter 'field_name': Field does not exist
-Did you mean: 'field_name2'?
-Valid options: field1, field2, field3
+Error: Invalid input: Field not found in 'data.csv': emial
+Did you mean: 'email'?
 ```
 
 **Solutions:**
 1. Check available fields: `undatum headers data.csv`
 2. Use the suggested field name if a typo is detected
 3. Verify field names match exactly (case-sensitive)
+4. Add `--flatten-nested --no-keep-nested-parents` for a value inside an object, such as `address.city`
+
+Nothing is written when a field is not found; see
+[Field names](/commands/shared-options#field-names) for what counts as a field.
 
 **Example:**
 ```bash

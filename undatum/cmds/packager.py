@@ -20,7 +20,6 @@ from ..constants import EU_DATA_THEMES
 from ..utils import get_option
 from .analyzer import OBJECTS_ANALYZE_LIMIT, analyze
 from .doc import (
-    _build_sample_csv,
     _build_samples,
     _build_title,
     _detect_languages,
@@ -30,6 +29,7 @@ from .doc import (
     _get_primary_fields,
     _guess_data_theme,
     _merge_ai_metadata,
+    _sample_rows,
 )
 
 logger = logging.getLogger(__name__)
@@ -246,10 +246,10 @@ def _build_package_metadata(report, samples: list[Any], options: dict[str, Any])
         try:
             ai_config = options.get("ai_config") or {}
             ai_service = get_ai_service(provider=options.get("ai_provider"), config=ai_config)
-            sample_csv = _build_sample_csv(samples, field_names)
-            if sample_csv:
+            sample_rows = _sample_rows(samples, field_names)
+            if sample_rows:
                 ai_metadata = get_structured_metadata(
-                    sample_csv,
+                    sample_rows,
                     field_names,
                     language=options.get("lang", "English"),
                     ai_service=ai_service,
@@ -264,7 +264,7 @@ def _build_package_metadata(report, samples: list[Any], options: dict[str, Any])
                         ai_metadata["data_theme"] = None
                 _merge_ai_metadata(metadata, ai_metadata)
             else:
-                logger.debug("package: AI metadata skipped (no sample CSV)")
+                logger.debug("package: AI metadata skipped (no sample records)")
         except Exception as exc:
             logger.warning("package: failed to generate AI metadata: %s", exc)
     return metadata

@@ -23,7 +23,7 @@ from ..common.late_fields import track_fields
 from ..common.path_utils import validate_file_path
 from ..common.s3_iterable import open_path as open_iterable
 from ..common.writer import emit_records
-from ..io import RowSource, sink_format
+from ..io import RowSource, require_fields, sink_format
 from ..ops import write_query
 from ..ops.base import quote
 from ..utils import get_option
@@ -97,6 +97,8 @@ class Sorter:
         # Parse sort fields
         sort_fields = [f.strip() for f in by_fields.split(",")]
         numeric_set = {f.strip() for f in numeric_fields.split(",")} if numeric_fields else set()
+
+        require_fields(RowSource(fromfile, options), [*sort_fields, *sorted(numeric_set)])
 
         detected_engine = detect_engine(fromfile, engine, filetype, operation="sort")
         detected_engine = force_iterable_if_table(options, detected_engine)

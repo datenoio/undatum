@@ -7,7 +7,7 @@ import logging
 import os
 from collections.abc import Iterator
 from dataclasses import dataclass, field
-from typing import Any
+from typing import Any, ClassVar
 
 from ..common.command_utils import (
     duckdb_read_expr,
@@ -22,7 +22,7 @@ from ..common.field_types import (
     parquet_types,
     value_rules,
 )
-from ..common.format_names import format_from_name
+from ..common.format_names import codec_id, format_from_name
 from ..common.json_columns import Shape, json_relation
 from ..common.json_layout import needs_python_reader
 from ..common.late_fields import track_fields
@@ -53,6 +53,8 @@ class RowSource:
 
     path: str
     options: dict[str, Any] = field(default_factory=dict)
+    # Every iteration opens the input again, so that its fields can be checked first.
+    rereadable: ClassVar[bool] = True
     # Fields of the records read so far, in the order in which they first appear.
     fields: dict[str, None] = field(default_factory=dict, init=False, repr=False, compare=False)
     # A spreadsheet's sheet, read once (fastexcel parses the whole sheet).
@@ -143,8 +145,7 @@ class RowSource:
             return None, None
         if not result.get("success") or result.get("datatype") is None:
             return None, None
-        codec = result["codec"].id() if result.get("codec") is not None else None
-        return result["datatype"].id(), codec
+        return result["datatype"].id(), codec_id(result.get("codec"), self.path)
 
     def _python_only(self) -> bool:
         """Whether only the Python reader can read this source: not a local file, or options

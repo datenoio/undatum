@@ -10,14 +10,14 @@ Write with `--output`. A trailing path is not a positional argument.
 
 ```bash
 # Rename by exact mapping
-undatum rename data.csv --map "old_name:new_name,old2:new2" --output output.csv
+undatum rename data.csv --map "name:full_name,city:town" --output output.csv
 
 # Rename using regex
 undatum rename data.jsonl --pattern "^prefix_" --replacement "" --output output.jsonl
 undatum rename workbook.xlsx --table Sheet2 --map "city:city_name" --output out.jsonl
 
 # Any writable format, chosen by extension
-undatum rename data.csv --map "old_name:new_name" --output output.parquet
+undatum rename data.csv --map "name:full_name" --output output.parquet
 ```
 
 <!-- BEGIN GENERATED: reference -->

@@ -130,6 +130,11 @@ def spool_stdin(format_in: str | None = None, stream: BinaryIO | None = None) ->
     return path
 
 
+def is_stdin_spool(path: str) -> bool:
+    """Whether ``path`` is the temporary file standard input was copied to."""
+    return path in _spooled
+
+
 def text_format_of(path: str | None) -> str | None:
     """Return the text format (csv, tsv, jsonl, json) of ``path`` from its name, if any."""
     if not path:

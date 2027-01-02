@@ -60,6 +60,33 @@ fix their columns with the first batch of records; a new field after it stops th
 xz on stdin are still decompressed when a format is supplied. Attached short options
 such as `-Ojsonl` work like `-O jsonl`; the last repeated format option takes precedence.
 
+## Field names
+
+A command that names a field its input does not have stops with exit code 1 before it writes
+anything, and suggests the closest name:
+
+```bash norun
+undatum mask people.csv --fields emial --output masked.csv
+# Error: Invalid input: Field not found in 'people.csv': emial
+# Did you mean: 'email'?
+```
+
+This covers the fields given to `mask`, `select`, `dedup`, `sort`, `fill`, `rename`, `replace`,
+`search`, `explode`, `join`, `exclude`, `diff`, `uniq`, `frequency`, `table`, `plot`, `validate`,
+`split` and `convert --columns`, the same fields in the SDK and the agent tools, and the fields of
+[validation rules](/commands/validate-rules). `join`, `exclude` and `diff` look in both files.
+
+- Names are case-sensitive.
+- In JSON and JSON Lines a field exists when at least one record has it, so optional fields and
+  fields that start late in the file are fine. undatum reads the whole file only when a field is
+  not found.
+- A path such as `address.city` follows nested values. `mask`, `fill`, `rename`, `replace`,
+  `search`, `explode`, `table` and `plot` use top-level names only: add `--flatten-nested
+  --no-keep-nested-parents` to give them a path. With `--flatten-nested` alone the object stays in
+  the record with its old values; only `mask` changes the value there too.
+- An input without records passes, except a CSV or Parquet file whose columns lack the field.
+- The check opens the input once more, so an `s3://` object is downloaded twice.
+
 ## Nested records
 
 Unfold nested dict / array-of-dict fields onto dotted paths before the command runs:
@@ -137,7 +164,7 @@ and renamed on success, so a failed command leaves no partial file. A format tha
 written (for example `.xlsx`) fails with exit code 1 before anything is created.
 
 ```bash
-undatum rename data.csv --map "a:x" --output out.parquet
+undatum rename data.csv --map "id:key" --output out.parquet
 undatum head data.jsonl --limit 100 --output sample.csv.gz
 ```
 

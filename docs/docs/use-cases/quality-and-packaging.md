@@ -49,6 +49,12 @@ undatum package validate release/datapackage.json
 
 ```bash
 undatum mask source.csv --fields email,phone --method hash --salt "$SALT" --output public.csv
+```
+
+With [metacrafter](https://pypi.org/project/metacrafter/) installed, `doc` also hides the personal
+data that `mask` was not told about:
+
+```bash norun
 undatum doc public.csv --pii-detect --pii-mask-samples --output DATASET.md
 ```
 
