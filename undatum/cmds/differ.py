@@ -3,7 +3,10 @@
 import csv
 import json
 import logging
+import math
 import sys
+from bisect import bisect_left, bisect_right
+from collections import defaultdict, deque
 from io import StringIO
 from typing import Any
 
@@ -120,6 +123,195 @@ def _normalize_value_for_signature(value, ignore_case, numeric_tolerance):
 def _record_signature(record, ignore_case, numeric_tolerance):
     normalized = _normalize_value_for_signature(record, ignore_case, numeric_tolerance)
     return json.dumps(normalized, sort_keys=True, default=str)
+
+
+def _tolerance_signature(value, ignore_case, shape=False):
+    """Canonical key for rows compared with a numeric tolerance."""
+
+    def normalize(v):
+        if isinstance(v, dict):
+            return ["dict", [[k, normalize(v[k])] for k in sorted(v)]]
+        if isinstance(v, (list, tuple)):
+            return ["list", [normalize(item) for item in v]]
+        numeric = _coerce_numeric(v)
+        if numeric is not None:
+            if shape:
+                return ["number"]
+            return ["number", repr(0.0 if numeric == 0 else numeric)]
+        if isinstance(v, str) and ignore_case:
+            v = v.lower()
+        return ["value", v]
+
+    return json.dumps(normalize(value), sort_keys=True, default=str)
+
+
+def _numbers(value):
+    """Numeric values of a row, in the same order as in _tolerance_signature."""
+    if isinstance(value, dict):
+        return [number for key in sorted(value) for number in _numbers(value[key])]
+    if isinstance(value, (list, tuple)):
+        return [number for item in value for number in _numbers(item)]
+    numeric = _coerce_numeric(value)
+    return [] if numeric is None else [numeric]
+
+
+def _entry_number(entry):
+    return entry[0]
+
+
+def _sort_by_best_number(entries, numeric_tolerance):
+    """Sort ``(numbers, row index)`` entries of one shape by the number that separates them best.
+
+    A number that is the same in every row, such as a year, would make every pair of rows a
+    candidate. Returns its position among the numbers (None without numbers) and the entries
+    as ``(number, row index)``.
+    """
+
+    def distinct(position):
+        values = (numbers[position] for numbers, _ in entries)
+        if numeric_tolerance > 0:
+            values = (value // numeric_tolerance for value in values)
+        return len(set(values))
+
+    position = max(range(len(entries[0][0])), key=distinct, default=None)
+    if position is None:
+        return None, [(0.0, i) for _, i in entries]
+    return position, sorted((numbers[position], i) for numbers, i in entries)
+
+
+def _diff_unordered_with_tolerance(rows1, rows2, numeric_tolerance, ignore_case):
+    """Match unordered rows with the same tolerance rules as the ordered diff."""
+
+    def group(rows):
+        groups: list[list[Any]] = []
+        index: dict[str, int] = {}
+        for row in rows:
+            signature = _tolerance_signature(row, ignore_case)
+            if signature in index:
+                groups[index[signature]][1] += 1
+            else:
+                index[signature] = len(groups)
+                groups.append([row, 1])
+        return groups, index
+
+    left, left_index = group(rows1)
+    right, right_index = group(rows2)
+    rem1 = [count for _, count in left]
+    rem2 = [count for _, count in right]
+
+    # flow[(i, j)] is the number of rows matched between left group i and right group j,
+    # partners[i] the right groups that left group i was matched with.
+    flow: defaultdict[tuple[int, int], int] = defaultdict(int)
+    partners: defaultdict[int, set[int]] = defaultdict(set)
+
+    def add(i, j, amount):
+        flow[i, j] += amount
+        partners[i].add(j)
+
+    for signature, j in right_index.items():
+        i = left_index.get(signature)
+        if i is not None and _records_equal(
+            left[i][0], right[j][0], numeric_tolerance, ignore_case
+        ):
+            amount = min(rem1[i], rem2[j])
+            rem1[i] -= amount
+            rem2[j] -= amount
+            add(i, j, amount)
+
+    if any(rem1) and any(rem2):
+        by_shape: defaultdict[str, list[Any]] = defaultdict(list)
+        for i, (row, _) in enumerate(left):
+            numbers = _numbers(row)
+            if all(map(math.isfinite, numbers)):
+                by_shape[_tolerance_signature(row, ignore_case, shape=True)].append((numbers, i))
+
+        sorted_shapes: dict[str, tuple[int | None, list[Any]]] = {}
+        candidates: dict[int, list[int]] = {}
+        # Left groups that no longer lead to an unmatched left row.
+        exhausted: set[int] = set()
+
+        def matches(j):
+            if j not in candidates:
+                row = right[j][0]
+                shape = _tolerance_signature(row, ignore_case, shape=True)
+                numbers = _numbers(row)
+                if shape not in by_shape or not all(map(math.isfinite, numbers)):
+                    candidates[j] = []
+                    return candidates[j]
+                if shape not in sorted_shapes:
+                    sorted_shapes[shape] = _sort_by_best_number(by_shape[shape], numeric_tolerance)
+                position, entries = sorted_shapes[shape]
+                if position is not None:
+                    number = numbers[position]
+                    # Wider than the tolerance by the rounding error; _records_equal decides.
+                    reach = numeric_tolerance + 2 * math.ulp(abs(number) + numeric_tolerance)
+                    lo = bisect_left(entries, number - reach, key=_entry_number)
+                    hi = bisect_right(entries, number + reach, key=_entry_number)
+                    entries = entries[lo:hi]
+                candidates[j] = [
+                    i
+                    for _, i in entries
+                    if _records_equal(left[i][0], row, numeric_tolerance, ignore_case)
+                ]
+            return candidates[j]
+
+        # Tolerance is not transitive, so an earlier pairing may need to change.
+        for start in range(len(right)):
+            while rem2[start] > 0:
+                root = (1, start)
+                parent = {root: root}
+                queue = deque([root])
+                end = None
+                while queue and end is None:
+                    node = queue.popleft()
+                    side, idx = node
+                    if side == 1:
+                        for i in matches(idx):
+                            nxt = (0, i)
+                            if nxt not in parent and i not in exhausted:
+                                parent[nxt] = node
+                                if rem1[i] > 0:
+                                    end = nxt
+                                    break
+                                queue.append(nxt)
+                    else:
+                        for j in partners[idx]:
+                            nxt = (1, j)
+                            if flow[idx, j] > 0 and nxt not in parent:
+                                parent[nxt] = node
+                                queue.append(nxt)
+                if end is None:
+                    # Every left group reached is fully matched with right groups reached here,
+                    # so later searches need not visit them again.
+                    exhausted.update(idx for side, idx in parent if side == 0)
+                    break
+
+                amount = min(rem2[start], rem1[end[1]])
+                node = end
+                while node != root:
+                    prev = parent[node]
+                    if node[0] == 1:
+                        amount = min(amount, flow[prev[1], node[1]])
+                    node = prev
+
+                node = end
+                while node != root:
+                    prev = parent[node]
+                    if node[0] == 0:
+                        add(node[1], prev[1], amount)
+                    else:
+                        flow[prev[1], node[1]] -= amount
+                    node = prev
+                rem2[start] -= amount
+                rem1[end[1]] -= amount
+
+    added = []
+    removed = []
+    for (row, _), count in zip(right, rem2, strict=True):
+        added.extend([row] * count)
+    for (row, _), count in zip(left, rem1, strict=True):
+        removed.extend([row] * count)
+    return added, removed
 
 
 def _format_summary(summary):
@@ -315,6 +507,10 @@ def compare_files(file1: str, file2: str, options: dict[str, Any] | None = None)
         for key, item1 in file1_items.items():
             if key not in file2_items:
                 removed.append(item1)
+    elif ignore_order and numeric_tolerance is not None:
+        added, removed = _diff_unordered_with_tolerance(
+            file1_rows, file2_rows, numeric_tolerance, ignore_case
+        )
     elif ignore_order:
         file1_counts = {}
         file1_examples = {}

@@ -18,6 +18,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 - **Records that the output format cannot hold are a user error** — the message starts with `Cannot write the output` and the exit code is 1, instead of `Internal error (WriteError)` and 4.
 - **`.bz2` and `.7z` files of less common formats** — `head data.ltsv.bz2` and other commands stopped with `type object 'BZIP2Codec' has no attribute 'id'`.
+- **`join` keeps right-side rows with null keys** — on the Python engine, used by default for formats such as YAML and XML, right and full outer joins dropped rows from the second file whose join key was null or missing. They are now returned as unmatched rows, as on the DuckDB engine.
+- **`diff --ignore-order` applies `--numeric-tolerance` to every row** — the unordered comparison put numbers into rounded buckets, so two values within the given tolerance were reported as an added and a removed row when they fell into different buckets. A tolerance of `0` and infinite values also failed with an error. `diff --ignore-order` now compares rows the same way as the ordered diff. On 100,000 rows the comparison takes 1-3 s instead of 0.5 s, and longer when the tolerance covers a large part of the range of values.
 
 ## [2.1.1](https://github.com/datenoio/undatum/compare/v2.1.0...v2.1.1) - 2027-01-01
 

@@ -6,6 +6,8 @@ description: "undatum diff command reference"
 
 Compares two files and shows differences (added, removed, and changed rows).
 
+`--numeric-tolerance` applies to ordered, keyed and `--ignore-order` comparisons. With `--ignore-order`, each row matches at most one row in the other file.
+
 ```bash
 # Compare files by key
 undatum diff file1.csv file2.csv --key id
